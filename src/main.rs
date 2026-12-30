@@ -108,13 +108,13 @@ const ACCENT: egui::Color32 = egui::Color32::from_rgb(226, 90, 145);
 const FPS: u32 = 12;
 
 #[derive(Clone, Copy, PartialEq)]
-enum LeftTab { Media, Audio, Text, Filters, Transitions }
+enum LeftTab { Media, Audio, Text, Filters, Effects, Stickers, Transitions }
 
 #[derive(Clone, Copy, PartialEq)]
 enum RightTab { Video, Speed, Adjust }
 
 #[derive(Clone, Copy)]
-enum Drag { Seek, Left(usize), Right(usize), Move(usize) }
+enum Drag { Seek, Left(usize), Right(usize), Move(usize), Box(f32) }
 
 /// Ventana que se muestra mientras se exporta.
 #[derive(Default)]
@@ -193,6 +193,10 @@ fn play_thread(p: Project, from: f64, work: PathBuf, stop: Arc<AtomicBool>, tx: 
 
 struct App {
     welcome: bool,
+    saved: Option<Project>, // lo ultimo que se exporto bien
+    pending: Project,
+    asking: bool,
+    closing: bool,
     art: Option<egui::TextureHandle>,
     project: Project,
     history: History,
@@ -246,10 +250,13 @@ impl App {
         ctx.all_styles_mut(|s| {
             s.visuals.selection.bg_fill = ACCENT;
             s.spacing.item_spacing = egui::vec2(8.0, 6.0);
-            s.spacing.button_padding = egui::vec2(8.0, 4.0);
+            s.spacing.button_padding = egui::vec2(10.0, 5.0);
+            for w in [&mut s.visuals.widgets.inactive, &mut s.visuals.widgets.hovered, &mut s.visuals.widgets.active] {
+                w.rounding = 6.0.into();
+            }
         });
         let (tx, rx) = channel();
-        App { welcome: true, art, project: Project::default(), history: History::default(), selected: 0,
+        App { saved: None, pending: Project::default(), asking: false, closing: false, welcome: true, art, project: Project::default(), history: History::default(), selected: 0,
             time: 0.0, zoom: 40.0, drag: None, left: LeftTab::Media, right: RightTab::Video, dark: true, help: false, marked: BTreeSet::new(), decor, exporting: None,
             height: 480, status: "Importa o arrastra videos e imagenes".into(), busy: false,
             previewing: false, shown: String::new(), texture: None, thumbs: HashMap::new(),
@@ -283,6 +290,7 @@ impl App {
             .set_file_name("mi_video.mp4").save_file() else { return };
         self.stop();
         self.busy = true;
+        self.pending = self.project.clone();
         let (tx, ctx2, project, h) = (self.tx.clone(), ctx.clone(), self.project.clone(), self.height);
         let work = self.work.join("export");
         let thumbs = self.work.join("export-thumb");
@@ -349,6 +357,7 @@ impl App {
                 }
                 Msg::Done(r) => {
                     self.busy = false;
+                    if r.is_ok() { self.saved = Some(self.pending.clone()); }
                     self.status = r.unwrap_or_else(|e| e);
                     if let Some(v) = &mut self.exporting { v.message = Some(self.status.clone()); }
                 }
@@ -544,7 +553,7 @@ impl App {
                 for line in ["Espacio: reproducir o pausar", "S: cortar en el cursor", "Supr: borrar el clip",
                              "Ctrl+Z: deshacer", "Ctrl+Y: rehacer", "Arrastrar bordes: recortar",
                              "Arrastrar el centro de un clip: moverlo",
-                             "Ctrl+clic o Mayus+clic: elegir varios", "Ctrl+A: elegir todos"] {
+                             "Arrastrar sobre clips sin elegir: seleccionar varios", "Ctrl+clic o Mayus+clic: elegir varios", "Ctrl+A: elegir todos"] {
                     ui.label(line);
                 }
             });
@@ -579,7 +588,7 @@ impl App {
     fn left_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal_wrapped(|ui| {
             for (tab, name) in [(LeftTab::Media, "Medios"), (LeftTab::Audio, "Audio"), (LeftTab::Text, "Texto"),
-                                (LeftTab::Filters, "Filtros"), (LeftTab::Transitions, "Transiciones")] {
+                                (LeftTab::Filters, "Filtros"), (LeftTab::Effects, "Efectos"), (LeftTab::Stickers, "Stickers"), (LeftTab::Transitions, "Transiciones")] {
                 ui.selectable_value(&mut self.left, tab, name);
             }
         });
@@ -588,7 +597,9 @@ impl App {
             LeftTab::Media => self.media_tab(ui, ctx),
             LeftTab::Audio => self.audio_tab(ui, ctx),
             LeftTab::Text => self.text_tab(ui),
-            LeftTab::Filters => self.filters_tab(ui),
+            LeftTab::Filters => self.filters_tab(ui, 0..32),
+            LeftTab::Effects => self.filters_tab(ui, 32..Filter::ALL.len()),
+            LeftTab::Stickers => self.stickers_tab(ui),
             LeftTab::Transitions => self.transitions_tab(ui),
         });
     }
@@ -655,18 +666,40 @@ impl App {
         ui.checkbox(&mut c.text_box, "Fondo detras del texto");
     }
 
-    fn filters_tab(&mut self, ui: &mut egui::Ui) {
+    fn stickers_tab(&mut self, ui: &mut egui::Ui) {
         let Some(c) = self.project.clips.get_mut(self.selected) else { ui.label("Primero agrega un clip"); return };
         ui.horizontal_wrapped(|ui| {
-            for f in Filter::ALL { ui.selectable_value(&mut c.filter, f, f.name()); }
+            for (i, (symbol, name, _)) in STICKERS.iter().enumerate() {
+                let on = c.stickers.contains(&i);
+                if ui.selectable_label(on, format!("{symbol} {name}")).clicked() {
+                    if on { c.stickers.retain(|&x| x != i); } else { c.stickers.push(i); }
+                }
+            }
+        });
+        ui.add(egui::Slider::new(&mut c.sticker_x, 0..=100).text("horizontal"));
+        ui.add(egui::Slider::new(&mut c.sticker_y, 0..=100).text("vertical"));
+    }
+
+    fn filters_tab(&mut self, ui: &mut egui::Ui, range: std::ops::Range<usize>) {
+        let Some(c) = self.project.clips.get_mut(self.selected) else { ui.label("Primero agrega un clip"); return };
+        ui.label("Puedes combinar varios");
+        ui.horizontal_wrapped(|ui| {
+            for &f in &Filter::ALL[range] {
+                let on = if f == Filter::None { c.filters.is_empty() } else { c.filters.contains(&f) };
+                if ui.selectable_label(on, f.name()).clicked() {
+                    if f == Filter::None { c.filters.clear(); }
+                    else if on { c.filters.retain(|&x| x != f); }
+                    else { c.filters.push(f); }
+                }
+            }
         });
         ui.separator();
         ui.label("Intensidad del filtro");
         ui.add(egui::Slider::new(&mut c.strength, 0..=100).text("%"));
-        let chosen = (c.filter, c.strength);
+        let chosen = (c.filters.clone(), c.strength);
         ui.separator();
         if ui.button("Aplicar a todos").clicked() {
-            for c in &mut self.project.clips { (c.filter, c.strength) = chosen; }
+            for c in &mut self.project.clips { (c.filters, c.strength) = chosen.clone(); }
         }
     }
 
@@ -766,7 +799,7 @@ impl App {
     }
 
     /// Imagen decorativa del costado: decor.png junto al programa.
-    fn decor_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn decor_card(&mut self, ui: &mut egui::Ui) {
         ui.vertical_centered(|ui| {
             let (area, _) = ui.allocate_exact_size(egui::vec2(130.0, 130.0), egui::Sense::hover());
             match &self.decor {
@@ -776,16 +809,6 @@ impl App {
                     p.rect_filled(area, 16.0, egui::Color32::from_rgb(244, 154, 190));
                     star(&p, area.center() + egui::vec2(-28.0, -18.0), 22.0, egui::Color32::WHITE);
                     note(&p, area.center() + egui::vec2(20.0, 26.0), egui::Color32::WHITE);
-                }
-            }
-            if ui.button("Cambiar imagen").clicked() {
-                if let Some(path) = replace_asset("decor.png", &["png", "jpg", "jpeg", "bmp", "webp"]) {
-                    match path {
-                        Ok(()) => {
-                            self.decor = load_image("decor.png", 200).map(|d| image_from(ctx, "decor", 200, 200, &d));
-                        }
-                        Err(e) => self.status = e,
-                    }
                 }
             }
         });
@@ -887,18 +910,21 @@ impl App {
             if response.drag_started() {
                 let origin = ui.input(|i| i.pointer.press_origin());
                 self.drag = origin.map(|pos| {
+                    if pos.y < area.top() + 18.0 { return Drag::Seek; }
                     for (i, r) in rects.iter().enumerate() {
                         if pos.y < r.top() || pos.y > r.bottom() || !r.expand(4.0).contains(pos) { continue; }
                         let edge = (r.width() / 4.0).min(9.0);
-                        if pos.x - r.left() < edge { self.marked.clear(); self.selected = i; return Drag::Left(i); }
-                        if r.right() - pos.x < edge { self.marked.clear(); self.selected = i; return Drag::Right(i); }
-                        if !self.marked.contains(&i) && self.selected != i {
-                            self.marked.clear();
+                        let chosen = i == self.selected || self.marked.contains(&i);
+                        let left_edge = pos.x - r.left() < edge;
+                        if left_edge || r.right() - pos.x < edge {
+                            if chosen { self.marked.insert(self.selected); } else { self.marked.clear(); }
                             self.selected = i;
+                            return if left_edge { Drag::Left(i) } else { Drag::Right(i) };
                         }
-                        return Drag::Move(i);
+                        // Un clip ya elegido se mueve; si no, se dibuja el recuadro
+                        return if chosen { Drag::Move(i) } else { Drag::Box(pos.x) };
                     }
-                    Drag::Seek
+                    Drag::Box(pos.x)
                 });
             }
             if response.dragged() {
@@ -906,7 +932,7 @@ impl App {
                 match self.drag {
                     Some(Drag::Left(i)) | Some(Drag::Right(i)) => {
                         let is_left = matches!(self.drag, Some(Drag::Left(_)));
-                        if let Some(c) = self.project.clips.get_mut(i) { c.trim(is_left, delta); }
+                        for n in self.selection() { self.project.clips[n].trim(is_left, delta); }
                         let start = self.project.start_of(i);
                         let length = self.project.clips.get(i).map_or(0.0, |c| c.duration());
                         self.time = if is_left { start } else { start + (length - 0.05).max(0.0) };
@@ -917,6 +943,17 @@ impl App {
                             if let Some((i, _)) = self.project.locate(self.time) { self.selected = i; }
                         }
                         if self.player.is_some() { self.stop(); }
+                    }
+                    Some(Drag::Box(x0)) => {
+                        if let Some(pos) = response.interact_pointer_pos() {
+                            let (a, b) = (x0.min(pos.x), x0.max(pos.x));
+                            let hit: Vec<usize> = (0..rects.len())
+                                .filter(|&i| rects[i].right() >= a && rects[i].left() <= b).collect();
+                            self.marked = hit.iter().copied().collect();
+                            if let Some(&first) = hit.first() { self.selected = first; }
+                            let sel = egui::Rect::from_x_y_ranges(a..=b, area.top() + 18.0..=area.top() + 80.0);
+                            p.rect_filled(sel, 2.0, ACCENT.gamma_multiply(0.3));
+                        }
                     }
                     Some(Drag::Move(_)) | None => {}
                 }
@@ -1036,59 +1073,62 @@ impl App {
     }
 
     fn welcome_screen(&mut self, ctx: &egui::Context) {
-        let pink = egui::Color32::from_rgb(244, 154, 190);
-        let deep = egui::Color32::from_rgb(190, 55, 115);
-        let white = egui::Color32::WHITE;
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(pink)).show(ctx, |ui| {
-            let r = ui.max_rect();
-            let p = ui.painter().clone();
-            let at = |x: f32, y: f32| egui::pos2(r.left() + r.width() * x, r.top() + r.height() * y);
-
-            for (x, y, size) in [(0.08, 0.14, 26.0), (0.90, 0.20, 34.0), (0.16, 0.80, 18.0),
-                                 (0.84, 0.82, 24.0), (0.24, 0.34, 12.0), (0.76, 0.50, 14.0)] {
-                star(&p, at(x, y), size, white);
-            }
-            for (x, y) in [(0.14, 0.52), (0.87, 0.62), (0.78, 0.12), (0.22, 0.16)] {
-                note(&p, at(x, y), deep);
-            }
-
-            p.text(egui::pos2(r.center().x, r.top() + 60.0), egui::Align2::CENTER_CENTER,
-                "Welcome to Bocchi", egui::FontId::proportional(46.0), white);
-            p.text(egui::pos2(r.center().x, r.top() + 105.0), egui::Align2::CENTER_CENTER,
-                "A lightweight video editor", egui::FontId::proportional(18.0), deep);
-
-            let side = (r.height() - 250.0).clamp(120.0, 320.0);
-            let middle = egui::pos2(r.center().x, r.center().y + 15.0);
-            match &self.art {
-                Some(t) => {
-                    let area = egui::Rect::from_center_size(middle, egui::vec2(side, side));
-                    ui.put(area, egui::Image::new((t.id(), area.size())));
+        egui::CentralPanel::default().show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| ui.vertical_centered(|ui| {
+                ui.add_space(32.0);
+                ui.label(egui::RichText::new("Bocchi Editor").size(44.0).strong().color(ACCENT));
+                ui.label(egui::RichText::new("Editor de video liviano y de codigo abierto").size(16.0));
+                ui.add_space(16.0);
+                if let Some(t) = &self.art { ui.add(egui::Image::new((t.id(), egui::vec2(160.0, 160.0)))); }
+                let big = |text: &str| egui::Button::new(egui::RichText::new(text).size(18.0))
+                    .min_size(egui::vec2(280.0, 44.0)).rounding(8.0);
+                let start = if self.project.clips.is_empty() { "+ Nuevo proyecto" } else { "Continuar editando" };
+                if ui.add(big(start).fill(ACCENT)).clicked() { self.welcome = false; }
+                if ui.add(big("Importar videos o imagenes")).clicked() {
+                    self.welcome = false;
+                    self.import(ctx);
                 }
-                None => {
-                    p.circle_filled(middle, side * 0.4, white);
-                    note(&p, middle + egui::vec2(-4.0, 12.0), deep);
-                }
-            }
-
-            let button = egui::Button::new(egui::RichText::new("Start editing").size(22.0).color(white))
-                .fill(deep).rounding(24.0);
-            let area = egui::Rect::from_center_size(
-                egui::pos2(r.center().x, r.bottom() - 66.0), egui::vec2(230.0, 48.0));
-            if ui.put(area, button).clicked() { self.welcome = false; }
-            let import = egui::Button::new(egui::RichText::new("Import a video").color(deep))
-                .fill(white).rounding(16.0);
-            let area = egui::Rect::from_center_size(
-                egui::pos2(r.center().x, r.bottom() - 20.0), egui::vec2(170.0, 28.0));
-            if ui.put(area, import).clicked() {
-                self.welcome = false;
-                self.import(ctx);
-            }
+                ui.add_space(24.0);
+                ui.columns(3, |cols| {
+                    for (col, (title, text)) in cols.iter_mut().zip([
+                        ("1. Importa", "Arrastra tus archivos a la ventana."),
+                        ("2. Edita", "Corta, combina filtros y efectos, agrega stickers y transiciones."),
+                        ("3. Exporta", "Guarda en MP4, de 360p a 1080p."),
+                    ]) {
+                        col.group(|ui| {
+                            ui.set_min_height(70.0);
+                            ui.label(egui::RichText::new(title).strong().size(16.0));
+                            ui.label(text);
+                        });
+                    }
+                });
+            }));
         });
     }
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let unsaved = !self.project.clips.is_empty() && self.saved.as_ref() != Some(&self.project);
+        if ctx.input(|i| i.viewport().close_requested()) && unsaved && !self.closing {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.asking = true;
+        }
+        if self.asking {
+            egui::Window::new("Video sin guardar").collapsible(false).resizable(false)
+                .order(egui::Order::Foreground)
+                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.label("Todavia no exportaste tus cambios. ¿Seguro que quieres cerrar?");
+                    ui.horizontal(|ui| {
+                        if ui.button("Cancelar").clicked() { self.asking = false; }
+                        if ui.button("Cerrar sin guardar").clicked() {
+                            (self.asking, self.closing) = (false, true);
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    });
+                });
+        }
         if self.welcome {
             self.welcome_screen(ctx);
             return;
@@ -1125,7 +1165,7 @@ impl eframe::App for App {
             self.spread_changes(index, before);
         });
         egui::SidePanel::right("props").exact_width(250.0).show(ctx, |ui| {
-            egui::TopBottomPanel::bottom("decor").exact_height(170.0).show_inside(ui, |ui| self.decor_card(ui, ctx));
+            egui::TopBottomPanel::bottom("decor").exact_height(170.0).show_inside(ui, |ui| self.decor_card(ui));
             let index = self.selected;
             let before = self.project.clips.get(index).cloned();
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.right_panel(ui));

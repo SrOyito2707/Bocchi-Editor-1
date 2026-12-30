@@ -9,14 +9,16 @@ pub const PREVIEW_H: usize = 240;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Filter { None, Gray, Sepia, Invert, Bright, Dark, Contrast, Blur, Warm, Cool, Vintage, Vivid,
     Vignette, Sharpen, Grain, Pixel, Sketch, Negative, Cross, Cinema,
-    Sunset, Mint, Pink, TealOrange, Faded, Night, Noir, Vhs, Dream, Golden, Poster, Mirror }
+    Sunset, Mint, Pink, TealOrange, Faded, Night, Noir, Vhs, Dream, Golden, Poster, Mirror,
+    Glitch, Shake, Flash, Rainbow, Echo, OldTv }
 
 impl Filter {
-    pub const ALL: [Filter; 32] = [Filter::None, Filter::Gray, Filter::Sepia, Filter::Invert,
+    pub const ALL: [Filter; 38] = [Filter::None, Filter::Gray, Filter::Sepia, Filter::Invert,
         Filter::Bright, Filter::Dark, Filter::Contrast, Filter::Blur, Filter::Warm, Filter::Cool,
         Filter::Vintage, Filter::Vivid, Filter::Vignette, Filter::Sharpen, Filter::Grain, Filter::Pixel,
         Filter::Sketch, Filter::Negative, Filter::Cross, Filter::Cinema,
-        Filter::Sunset, Filter::Mint, Filter::Pink, Filter::TealOrange, Filter::Faded, Filter::Night, Filter::Noir, Filter::Vhs, Filter::Dream, Filter::Golden, Filter::Poster, Filter::Mirror];
+        Filter::Sunset, Filter::Mint, Filter::Pink, Filter::TealOrange, Filter::Faded, Filter::Night, Filter::Noir, Filter::Vhs, Filter::Dream, Filter::Golden, Filter::Poster, Filter::Mirror,
+        Filter::Glitch, Filter::Shake, Filter::Flash, Filter::Rainbow, Filter::Echo, Filter::OldTv];
     pub fn name(self) -> &'static str {
         match self {
             Filter::None => "Ninguno", Filter::Gray => "Blanco y negro", Filter::Sepia => "Sepia",
@@ -38,11 +40,19 @@ impl Filter {
             Filter::Golden => "Dorado",
             Filter::Poster => "Poster",
             Filter::Mirror => "Caleidoscopio",
+            Filter::Glitch => "Glitch", Filter::Shake => "Temblor", Filter::Flash => "Destellos",
+            Filter::Rainbow => "Arcoiris", Filter::Echo => "Estela", Filter::OldTv => "TV antigua",
         }
     }
     fn chain(self) -> Option<&'static str> {
         Some(match self {
             Filter::None => return None,
+            Filter::Glitch => "rgbashift=rh=12:bh=-12:gv=4",
+            Filter::Shake => "crop=iw-16:ih-16:8+8*sin(n*2):8+8*cos(n*1.7),pad=iw+16:ih+16:8:8",
+            Filter::Flash => "eq=brightness='0.3*lt(mod(t,0.5),0.1)':eval=frame",
+            Filter::Rainbow => "hue=H=2*PI*t/3",
+            Filter::Echo => "tmix=frames=5",
+            Filter::OldTv => "drawgrid=w=0:h=4:t=1:c=black@0.5",
             Filter::Gray => "hue=s=0",
             Filter::Sepia => "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131",
             Filter::Invert => "negate",
@@ -101,13 +111,20 @@ pub enum Source { Video(PathBuf), Image(PathBuf), Color }
 pub enum Fade { None, Black, White }
 
 /// Transicion desde el clip anterior (nombre del filtro xfade de FFmpeg).
-pub const TRANSITIONS: [(&str, &str); 20] = [("", "Ninguna"), ("fade", "Disolver"),
+pub const TRANSITIONS: [(&str, &str); 30] = [("", "Ninguna"), ("fade", "Disolver"),
     ("fadeblack", "Por negro"), ("fadewhite", "Por blanco"), ("dissolve", "Granulado"),
     ("wipeleft", "Barrido izq."), ("wiperight", "Barrido der."), ("wipeup", "Barrido arriba"),
     ("wipedown", "Barrido abajo"), ("slideleft", "Deslizar izq."), ("slideright", "Deslizar der."),
     ("slideup", "Deslizar arriba"), ("slidedown", "Deslizar abajo"), ("smoothleft", "Suave izq."),
     ("smoothright", "Suave der."), ("circleopen", "Circulo abre"), ("circleclose", "Circulo cierra"),
-    ("radial", "Reloj"), ("zoomin", "Acercar"), ("pixelize", "Pixelado")];
+    ("radial", "Reloj"), ("zoomin", "Acercar"), ("pixelize", "Pixelado"),
+    ("hblur", "Desenfoque"), ("fadegrays", "Por grises"), ("circlecrop", "Circulo negro"),
+    ("rectcrop", "Rectangulo"), ("distance", "Distorsion"), ("diagtl", "Diagonal"),
+    ("hlslice", "Persianas horiz."), ("vuslice", "Persianas vert."), ("squeezeh", "Aplastar horiz."),
+    ("squeezev", "Aplastar vert.")];
+/// Simbolos presentes en las fuentes comunes, con su color.
+pub const STICKERS: [(&str, &str, &str); 6] = [("♥", "Corazon", "red"), ("♫", "Musica", "deeppink"),
+    ("☺", "Carita", "yellow"), ("☼", "Sol", "orange"), ("♦", "Diamante", "cyan"), ("▲", "Triangulo", "lime")];
 
 pub const TEXT_COLORS: [(&str, &str); 4] =
     [("white", "Blanco"), ("yellow", "Amarillo"), ("0xF49ABE", "Rosa"), ("black", "Negro")];
@@ -144,7 +161,10 @@ pub struct Clip {
     pub rotation: u32, // 0, 90, 180, 270
     pub flip_h: bool,
     pub flip_v: bool,
-    pub filter: Filter,
+    pub filters: Vec<Filter>, // se aplican en orden
+    pub stickers: Vec<usize>, // indices de STICKERS
+    pub sticker_x: u32, // posicion, %
+    pub sticker_y: u32,
     pub text: String,
     pub text_size: u32, // % de la altura
     pub text_pos: u32,  // 0 arriba, 1 centro, 2 abajo
@@ -157,7 +177,7 @@ impl Clip {
         let end = if matches!(source, Source::Video(_)) { length } else { 3.0 };
         Clip { source, start: 0.0, end, length, has_audio, mute: false, volume: 100, speed: 1.0,
             zoom: 100, transition: "", brightness: 0, contrast: 0, saturation: 0, hue: 0, fade_in: Fade::None,
-            fade_out: Fade::None, rotation: 0, flip_h: false, flip_v: false, filter: Filter::None,
+            fade_out: Fade::None, rotation: 0, flip_h: false, flip_v: false, filters: Vec::new(), stickers: Vec::new(), sticker_x: 80, sticker_y: 15,
             text: String::new(), text_size: 8, text_pos: 2,
             text_color: 0, text_box: false,
             temperature: 0, exposure: 0, grain: 0, sharpness: 0, vignette: 0, blur: 0, fade: 0, strength: 100 }
@@ -227,7 +247,7 @@ pub fn spread(old: &Clip, new: &Clip, target: &mut Clip) {
     }
     copy!(mute, volume, zoom, transition, brightness, contrast, saturation, hue, temperature, exposure,
         grain, sharpness, vignette, blur, fade, strength, fade_in, fade_out, rotation, flip_h, flip_v,
-        filter, text, text_size, text_pos, text_color, text_box);
+        filters, stickers, sticker_x, sticker_y, text, text_size, text_pos, text_color, text_box);
     if old.speed != new.speed && matches!(target.source, Source::Video(_)) { target.speed = new.speed; }
 }
 
@@ -315,9 +335,10 @@ pub fn video_filter(c: &Clip, w: usize, h: usize, work: &Path) -> Result<String,
     if c.zoom > 100 { f.push(format!("crop=iw*100/{0}:ih*100/{0}", c.zoom)); }
     f.push(format!("scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2"));
     f.push(format!("pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"));
-    if let Some(x) = c.filter.chain() {
+    let x = c.filters.iter().filter_map(|f| f.chain()).collect::<Vec<_>>().join(",");
+    if !x.is_empty() {
         if c.strength >= 100 {
-            f.push(x.into());
+            f.push(x);
         } else if c.strength > 0 {
             // Mezcla la imagen filtrada sobre la original
             f.push(format!("format=yuv420p,split[so][sf];[sf]{x},format=yuv420p[sg];\
@@ -350,6 +371,15 @@ pub fn video_filter(c: &Clip, w: usize, h: usize, work: &Path) -> Result<String,
         let size = (h as u32 * c.text_size / 100).max(8);
         f.push(format!("drawtext=fontfile=font.ttf:textfile=text.txt:expansion=none:fontsize={size}:\
 fontcolor={color}:borderw=2:bordercolor={border}:x=(w-tw)/2:y={y}{boxed}"));
+    }
+    if !c.stickers.is_empty() {
+        let font = system_font().ok_or("No encontre una fuente para los stickers")?;
+        fs::copy(font, work.join("font.ttf")).map_err(|e| e.to_string())?;
+    }
+    for (n, &(symbol, _, color)) in c.stickers.iter().filter_map(|&i| STICKERS.get(i)).enumerate() {
+        let size = (h as u32 / 6).max(8);
+        f.push(format!("drawtext=fontfile=font.ttf:text='{symbol}':fontsize={size}:fontcolor={color}:\
+borderw=2:bordercolor=black:x=(w-tw)*{}/100+{}:y=(h-th)*{}/100", c.sticker_x, n as u32 * size, c.sticker_y));
     }
     f.push("format=yuv420p".into());
     Ok(f.join(","))
@@ -592,12 +622,12 @@ mod tests {
     fn multi_edit() {
         let a = Clip::new(Source::Color, 60.0, false);
         let mut b = a.clone();
-        b.filter = Filter::Warm;
+        b.filters = vec![Filter::Warm];
         let mut other = a.clone();
         other.end = 9.0;
         other.zoom = 150;
         spread(&a, &b, &mut other);
-        assert_eq!((other.filter, other.end, other.zoom), (Filter::Warm, 9.0, 150));
+        assert_eq!((other.filters[0], other.end, other.zoom), (Filter::Warm, 9.0, 150));
     }
 
     #[test]
@@ -606,7 +636,7 @@ mod tests {
         let mut c = Clip::new(Source::Color, 60.0, false);
         let pixel = |c: &Clip| frame(c, 0.0, PREVIEW_W, PREVIEW_H, &d).unwrap()[0] as i32;
         let base = pixel(&c);
-        c.filter = Filter::Invert;
+        c.filters = vec![Filter::Invert];
         let full = pixel(&c);
         c.strength = 25;
         let quarter = pixel(&c);
@@ -614,8 +644,9 @@ mod tests {
         (c.temperature, c.exposure, c.grain, c.sharpness, c.vignette, c.blur, c.fade) =
             (50, -30, 60, 60, 60, 40, 30);
         for f in Filter::ALL {
-            c.filter = f;
+            c.filters = vec![f];
             c.strength = 60;
+            c.stickers = (0..STICKERS.len()).collect();
             frame(&c, 0.0, PREVIEW_W, PREVIEW_H, &d).unwrap_or_else(|e| panic!("{f:?}: {e}"));
         }
     }
@@ -646,7 +677,7 @@ mod tests {
         b.flip_v = true;
         let mut all = vec![a, b, open(&n).unwrap(), open(&img).unwrap(), Clip::new(Source::Color, 60.0, false)];
         for (i, f) in Filter::ALL.iter().enumerate() {
-            all[0].filter = *f;
+            all[0].filters = vec![*f];
             all[0].rotation = (i as u32 % 4) * 90;
             frame(&all[0], 1.0, PREVIEW_W, PREVIEW_H, &d).unwrap_or_else(|e| panic!("{f:?}: {e}"));
         }
