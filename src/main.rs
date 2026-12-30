@@ -14,29 +14,51 @@ enum Msg {
     Done(Result<String, String>),
 }
 
+/// Lee una imagen que este junto al programa y la ajusta a un cuadrado transparente.
+fn load_image(name: &str, size: usize) -> Option<Vec<u8>> {
+    let path = std::env::current_exe().ok()?.parent()?.join(name);
+    if !path.exists() { return None; }
+    let vf = format!("scale={size}:{size}:force_original_aspect_ratio=decrease,format=rgba,\
+pad={size}:{size}:(ow-iw)/2:(oh-ih)/2:color=black@0");
+    let out = tool("ffmpeg").args(["-v", "error", "-i"]).arg(path)
+        .args(["-frames:v", "1", "-vf", &vf, "-pix_fmt", "rgba", "-f", "rawvideo", "-"])
+        .output().ok()?;
+    (out.stdout.len() == size * size * 4).then_some(out.stdout)
+}
+
 /// Icono: usa icon.png junto al programa; si no existe, un triangulo de "play".
 fn icon() -> egui::IconData {
     const S: usize = 64;
-    let custom = std::env::current_exe().ok()
-        .and_then(|e| e.parent().map(|d| d.join("icon.png")))
-        .filter(|p| p.exists())
-        .and_then(|p| {
-            let out = tool("ffmpeg").args(["-v", "error", "-i"]).arg(p)
-                .args(["-frames:v", "1", "-vf", "scale=64:64", "-pix_fmt", "rgba", "-f", "rawvideo", "-"])
-                .output().ok()?;
-            (out.stdout.len() == S * S * 4).then_some(out.stdout)
-        });
-    let rgba = custom.unwrap_or_else(|| {
+    let rgba = load_image("icon.png", S).unwrap_or_else(|| {
         let mut v = Vec::with_capacity(S * S * 4);
         for y in 0..S as i32 {
             for x in 0..S as i32 {
                 let play = x >= 22 && x <= 48 && (y - 32).abs() * 26 <= (48 - x) * 16;
-                v.extend_from_slice(if play { &[255, 255, 255, 255] } else { &[70, 90, 200, 255] });
+                v.extend_from_slice(if play { &[255, 255, 255, 255] } else { &[236, 112, 160, 255] });
             }
         }
         v
     });
     egui::IconData { rgba, width: S as u32, height: S as u32 }
+}
+
+fn star(p: &egui::Painter, c: egui::Pos2, r: f32, color: egui::Color32) {
+    let points: Vec<egui::Pos2> = (0..10).map(|i| {
+        let angle = i as f32 * std::f32::consts::PI / 5.0 - std::f32::consts::FRAC_PI_2;
+        let len = if i % 2 == 0 { r } else { r * 0.45 };
+        c + egui::vec2(angle.cos(), angle.sin()) * len
+    }).collect();
+    for i in 0..10 {
+        p.line_segment([points[i], points[(i + 1) % 10]], egui::Stroke::new(2.5, color));
+    }
+}
+
+fn note(p: &egui::Painter, c: egui::Pos2, color: egui::Color32) {
+    let stroke = egui::Stroke::new(3.0, color);
+    let top = c + egui::vec2(8.0, -30.0);
+    p.circle_filled(c, 9.0, color);
+    p.line_segment([c + egui::vec2(8.0, 0.0), top], stroke);
+    p.line_segment([top, top + egui::vec2(12.0, 10.0)], stroke);
 }
 
 fn main() -> eframe::Result<()> {
@@ -49,11 +71,13 @@ fn main() -> eframe::Result<()> {
     };
     eframe::run_native("Bocchi", options, Box::new(|cc| {
         cc.egui_ctx.set_theme(egui::Theme::Dark);
-        Ok(Box::new(App::new()))
+        Ok(Box::new(App::new(&cc.egui_ctx)))
     }))
 }
 
 struct App {
+    welcome: bool,
+    art: Option<egui::TextureHandle>,
     clips: Vec<Clip>,
     selected: usize,
     position: f64,
@@ -70,9 +94,14 @@ struct App {
 }
 
 impl App {
-    fn new() -> App {
+    fn new(ctx: &egui::Context) -> App {
+        // Imagen opcional del usuario para la pantalla de bienvenida
+        let art = load_image("welcome.png", 320).map(|data| {
+            let img = egui::ColorImage::from_rgba_unmultiplied([320, 320], &data);
+            ctx.load_texture("welcome", img, egui::TextureOptions::LINEAR)
+        });
         let (tx, rx) = channel();
-        App { clips: Vec::new(), selected: 0, position: 0.0, dark: true, height: 480,
+        App { welcome: true, art, clips: Vec::new(), selected: 0, position: 0.0, dark: true, height: 480,
             status: "Agrega o arrastra videos e imagenes".into(), busy: false, previewing: false,
             shown: String::new(), texture: None, tx, rx,
             work: std::env::temp_dir().join(format!("bocchi-{}", std::process::id())) }
@@ -164,6 +193,49 @@ impl App {
         if let Err(e) = result { self.status = e; }
     }
 
+    fn welcome_screen(&mut self, ctx: &egui::Context) {
+        let pink = egui::Color32::from_rgb(244, 154, 190);
+        let deep = egui::Color32::from_rgb(190, 55, 115);
+        let white = egui::Color32::WHITE;
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(pink)).show(ctx, |ui| {
+            let r = ui.max_rect();
+            let p = ui.painter().clone();
+            let at = |x: f32, y: f32| egui::pos2(r.left() + r.width() * x, r.top() + r.height() * y);
+
+            for (x, y, size) in [(0.08, 0.14, 26.0), (0.90, 0.20, 34.0), (0.16, 0.80, 18.0),
+                                 (0.84, 0.82, 24.0), (0.24, 0.34, 12.0), (0.76, 0.50, 14.0)] {
+                star(&p, at(x, y), size, white);
+            }
+            for (x, y) in [(0.14, 0.52), (0.87, 0.62), (0.78, 0.12), (0.22, 0.16)] {
+                note(&p, at(x, y), deep);
+            }
+
+            p.text(egui::pos2(r.center().x, r.top() + 60.0), egui::Align2::CENTER_CENTER,
+                "Welcome to Bocchi", egui::FontId::proportional(46.0), white);
+            p.text(egui::pos2(r.center().x, r.top() + 105.0), egui::Align2::CENTER_CENTER,
+                "A lightweight video editor", egui::FontId::proportional(18.0), deep);
+
+            let side = (r.height() - 250.0).clamp(120.0, 320.0);
+            let middle = egui::pos2(r.center().x, r.center().y + 15.0);
+            match &self.art {
+                Some(t) => {
+                    let area = egui::Rect::from_center_size(middle, egui::vec2(side, side));
+                    ui.put(area, egui::Image::new((t.id(), area.size())));
+                }
+                None => {
+                    p.circle_filled(middle, side * 0.4, white);
+                    note(&p, middle + egui::vec2(-4.0, 12.0), deep);
+                }
+            }
+
+            let button = egui::Button::new(egui::RichText::new("Start editing").size(22.0).color(white))
+                .fill(deep).rounding(24.0);
+            let area = egui::Rect::from_center_size(
+                egui::pos2(r.center().x, r.bottom() - 60.0), egui::vec2(230.0, 48.0));
+            if ui.put(area, button).clicked() { self.welcome = false; }
+        });
+    }
+
     fn clip_list(&mut self, ui: &mut egui::Ui) {
         ui.heading("Clips");
         let mut clicked = None;
@@ -236,6 +308,10 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.welcome {
+            self.welcome_screen(ctx);
+            return;
+        }
         self.receive(ctx);
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         if !dropped.is_empty() && !self.busy { self.open_files(ctx, dropped); }
