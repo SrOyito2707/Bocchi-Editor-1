@@ -3,7 +3,7 @@ mod engine;
 
 use eframe::egui;
 use engine::*;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::Child;
@@ -37,6 +37,22 @@ pad={GIF}:{GIF}:(ow-iw)/2:(oh-ih)/2:color=black@0");
         .args(["-vf", &vf, "-frames:v", "60", "-pix_fmt", "rgba", "-f", "rawvideo", "-"])
         .output().ok()?;
     (!out.stdout.is_empty()).then_some(out.stdout)
+}
+
+/// Deja elegir un archivo y lo guarda junto al programa con el nombre `name`.
+fn replace_asset(name: &str, types: &[&str]) -> Option<Result<(), String>> {
+    let from = rfd::FileDialog::new().add_filter("Imagen", types).pick_file()?;
+    let Some(to) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(name))) else {
+        return Some(Err("No encuentro la carpeta del programa".into()));
+    };
+    if from == to { return Some(Ok(())); }
+    let ok = if name.ends_with(".gif") {
+        std::fs::copy(&from, &to).is_ok()
+    } else {
+        tool("ffmpeg").args(["-v", "error", "-y", "-i"]).arg(&from).args(["-frames:v", "1"]).arg(&to)
+            .status().is_ok_and(|s| s.success())
+    };
+    Some(if ok { Ok(()) } else { Err("No se pudo guardar la imagen".into()) })
 }
 
 /// Icono: usa icon.png junto al programa; si no existe, un triangulo de "play".
@@ -77,8 +93,8 @@ fn note(p: &egui::Painter, c: egui::Pos2, color: egui::Color32) {
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1180.0, 680.0])
-            .with_min_inner_size([960.0, 560.0])
+            .with_inner_size([1220.0, 700.0])
+            .with_min_inner_size([1000.0, 600.0])
             .with_icon(std::sync::Arc::new(icon())),
         ..Default::default()
     };
@@ -188,6 +204,8 @@ struct App {
     right: RightTab,
     dark: bool,
     help: bool,
+    marked: BTreeSet<usize>, // clips seleccionados ademas del principal
+    decor: Option<egui::TextureHandle>,
     exporting: Option<ExportView>,
     height: usize,
     status: String,
@@ -215,6 +233,16 @@ impl App {
     fn new(ctx: &egui::Context) -> App {
         // Imagen opcional del usuario para la pantalla de bienvenida
         let art = load_image("welcome.png", 320).map(|data| image_from(ctx, "welcome", 320, 320, &data));
+        let decor = load_image("decor.png", 200).map(|d| image_from(ctx, "decor", 200, 200, &d));
+        for (theme, panel, window) in [
+            (egui::Theme::Dark, egui::Color32::from_rgb(25, 20, 29), egui::Color32::from_rgb(36, 29, 42)),
+            (egui::Theme::Light, egui::Color32::from_rgb(253, 242, 247), egui::Color32::from_rgb(255, 250, 252)),
+        ] {
+            ctx.style_mut_of(theme, |s| {
+                s.visuals.panel_fill = panel;
+                s.visuals.window_fill = window;
+            });
+        }
         ctx.all_styles_mut(|s| {
             s.visuals.selection.bg_fill = ACCENT;
             s.spacing.item_spacing = egui::vec2(8.0, 6.0);
@@ -222,7 +250,7 @@ impl App {
         });
         let (tx, rx) = channel();
         App { welcome: true, art, project: Project::default(), history: History::default(), selected: 0,
-            time: 0.0, zoom: 40.0, drag: None, left: LeftTab::Media, right: RightTab::Video, dark: true, help: false, exporting: None,
+            time: 0.0, zoom: 40.0, drag: None, left: LeftTab::Media, right: RightTab::Video, dark: true, help: false, marked: BTreeSet::new(), decor, exporting: None,
             height: 480, status: "Importa o arrastra videos e imagenes".into(), busy: false,
             previewing: false, shown: String::new(), texture: None, thumbs: HashMap::new(),
             thumbing: false, player: None, playing: Project::default(), tx, rx,
@@ -329,6 +357,7 @@ impl App {
     }
 
     fn select(&mut self, i: usize) {
+        self.marked.clear();
         self.selected = i;
         self.time = self.project.start_of(i);
     }
@@ -405,6 +434,7 @@ impl App {
 
     fn split(&mut self) {
         let Some((i, offset)) = self.project.locate(self.time) else { return };
+        self.marked.clear();
         let c = &self.project.clips[i];
         match c.split(c.start + offset * c.speed) {
             Some((a, b)) => {
@@ -416,9 +446,30 @@ impl App {
         }
     }
 
+    /// Indices seleccionados, de menor a mayor.
+    fn selection(&self) -> Vec<usize> {
+        let mut all = self.marked.clone();
+        all.insert(self.selected);
+        all.into_iter().filter(|&i| i < self.project.clips.len()).collect()
+    }
+
+    /// Mueve los clips seleccionados juntos, antes de la posicion `to`.
+    fn move_selection(&mut self, to: usize) {
+        let chosen = self.selection();
+        let to = to - chosen.iter().filter(|&&i| i < to).count();
+        let mut block = Vec::new();
+        for &i in chosen.iter().rev() { block.insert(0, self.project.clips.remove(i)); }
+        let count = block.len();
+        for (n, c) in block.into_iter().enumerate() { self.project.clips.insert(to + n, c); }
+        self.select(to);
+        self.marked.extend(to..to + count);
+    }
+
     fn delete(&mut self) {
-        if self.selected < self.project.clips.len() {
-            self.project.clips.remove(self.selected);
+        let chosen = self.selection();
+        self.marked.clear();
+        if !chosen.is_empty() {
+            for &i in chosen.iter().rev() { self.project.clips.remove(i); }
             self.selected = self.selected.min(self.project.clips.len().saturating_sub(1));
             self.time = self.time.min(self.project.total());
         }
@@ -426,6 +477,7 @@ impl App {
 
     fn undo(&mut self, redo: bool) {
         self.stop();
+        self.marked.clear();
         if redo { self.history.redo(&mut self.project); } else { self.history.undo(&mut self.project); }
         self.selected = self.selected.min(self.project.clips.len().saturating_sub(1));
         self.time = self.time.min(self.project.total());
@@ -439,13 +491,16 @@ impl App {
         if key(egui::Modifiers::NONE, egui::Key::Space) { self.toggle_play(ctx); }
         if key(egui::Modifiers::NONE, egui::Key::S) { self.split(); }
         if key(egui::Modifiers::NONE, egui::Key::Delete) { self.delete(); }
+        if key(egui::Modifiers::COMMAND, egui::Key::A) { self.marked.extend(0..self.project.clips.len()); }
     }
 
     fn duplicate(&mut self) {
-        if let Some(c) = self.project.clips.get(self.selected).cloned() {
-            self.project.clips.insert(self.selected + 1, c);
-            self.select(self.selected + 1);
-        }
+        let chosen = self.selection();
+        let Some(&last) = chosen.last() else { return };
+        let copies: Vec<Clip> = chosen.iter().map(|&i| self.project.clips[i].clone()).collect();
+        for (n, c) in copies.into_iter().enumerate() { self.project.clips.insert(last + 1 + n, c); }
+        self.select(last + 1);
+        self.marked.extend(last + 1..last + 1 + chosen.len());
     }
 
     fn menus(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -453,6 +508,7 @@ impl App {
             ui.menu_button("Archivo", |ui| {
                 if ui.button("Nuevo proyecto").clicked() {
                     self.stop();
+                    self.marked.clear();
                     self.project = Project::default();
                     (self.selected, self.time) = (0, 0.0);
                     ui.close_menu();
@@ -473,6 +529,12 @@ impl App {
             });
             ui.menu_button("Ver", |ui| {
                 if ui.button("Tema claro / oscuro").clicked() { ui.close_menu(); self.toggle_theme(ctx); }
+                if ui.button("Cambiar GIF de exportacion...").clicked() {
+                    ui.close_menu();
+                    if let Some(r) = replace_asset("export.gif", &["gif"]) {
+                        self.status = r.map_or_else(|e| e, |_| "GIF cambiado".into());
+                    }
+                }
                 if ui.button("Pantalla de inicio").clicked() { ui.close_menu(); self.stop(); self.welcome = true; }
             });
             if ui.button("Atajos").clicked() { self.help = !self.help; }
@@ -481,7 +543,8 @@ impl App {
             .show(ctx, |ui| {
                 for line in ["Espacio: reproducir o pausar", "S: cortar en el cursor", "Supr: borrar el clip",
                              "Ctrl+Z: deshacer", "Ctrl+Y: rehacer", "Arrastrar bordes: recortar",
-                             "Arrastrar el centro de un clip: moverlo"] {
+                             "Arrastrar el centro de un clip: moverlo",
+                             "Ctrl+clic o Mayus+clic: elegir varios", "Ctrl+A: elegir todos"] {
                     ui.label(line);
                 }
             });
@@ -597,10 +660,13 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             for f in Filter::ALL { ui.selectable_value(&mut c.filter, f, f.name()); }
         });
-        let chosen = c.filter;
+        ui.separator();
+        ui.label("Intensidad del filtro");
+        ui.add(egui::Slider::new(&mut c.strength, 0..=100).text("%"));
+        let chosen = (c.filter, c.strength);
         ui.separator();
         if ui.button("Aplicar a todos").clicked() {
-            for c in &mut self.project.clips { c.filter = chosen; }
+            for c in &mut self.project.clips { (c.filter, c.strength) = chosen; }
         }
     }
 
@@ -673,11 +739,56 @@ impl App {
                 ui.add(egui::Slider::new(&mut c.contrast, -100..=100).text("contraste"));
                 ui.add(egui::Slider::new(&mut c.saturation, -100..=100).text("saturacion"));
                 ui.add(egui::Slider::new(&mut c.hue, -180..=180).text("tono"));
-                if ui.button("Restablecer").clicked() {
+                ui.add(egui::Slider::new(&mut c.temperature, -100..=100).text("temperatura"));
+                ui.add(egui::Slider::new(&mut c.exposure, -100..=100).text("exposicion"));
+                ui.add(egui::Slider::new(&mut c.fade, 0..=100).text("desvanecido"));
+                ui.add(egui::Slider::new(&mut c.sharpness, 0..=100).text("nitidez"));
+                ui.add(egui::Slider::new(&mut c.blur, 0..=100).text("desenfoque"));
+                ui.add(egui::Slider::new(&mut c.vignette, 0..=100).text("viñeta"));
+                ui.add(egui::Slider::new(&mut c.grain, 0..=100).text("granulado"));
+                if ui.button("Restablecer ajustes").clicked() {
                     (c.brightness, c.contrast, c.saturation, c.hue) = (0, 0, 0, 0);
+                    (c.temperature, c.exposure, c.fade, c.sharpness) = (0, 0, 0, 0);
+                    (c.blur, c.vignette, c.grain) = (0, 0, 0);
                 }
             }
         }
+    }
+
+    /// Repite en los otros clips seleccionados lo que se cambio en el principal.
+    fn spread_changes(&mut self, index: usize, before: Option<Clip>) {
+        if index != self.selected || self.marked.is_empty() { return; }
+        let (Some(old), Some(new)) = (before, self.project.clips.get(index).cloned()) else { return };
+        if old == new || old.source != new.source { return; }
+        for i in self.selection() {
+            if i != index { spread(&old, &new, &mut self.project.clips[i]); }
+        }
+    }
+
+    /// Imagen decorativa del costado: decor.png junto al programa.
+    fn decor_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.vertical_centered(|ui| {
+            let (area, _) = ui.allocate_exact_size(egui::vec2(130.0, 130.0), egui::Sense::hover());
+            match &self.decor {
+                Some(t) => { ui.put(area, egui::Image::new((t.id(), area.size()))); }
+                None => {
+                    let p = ui.painter().clone();
+                    p.rect_filled(area, 16.0, egui::Color32::from_rgb(244, 154, 190));
+                    star(&p, area.center() + egui::vec2(-28.0, -18.0), 22.0, egui::Color32::WHITE);
+                    note(&p, area.center() + egui::vec2(20.0, 26.0), egui::Color32::WHITE);
+                }
+            }
+            if ui.button("Cambiar imagen").clicked() {
+                if let Some(path) = replace_asset("decor.png", &["png", "jpg", "jpeg", "bmp", "webp"]) {
+                    match path {
+                        Ok(()) => {
+                            self.decor = load_image("decor.png", 200).map(|d| image_from(ctx, "decor", 200, 200, &d));
+                        }
+                        Err(e) => self.status = e,
+                    }
+                }
+            }
+        });
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -746,7 +857,8 @@ impl App {
                 }
                 inside.text(r.left_top() + egui::vec2(6.0, 2.0), egui::Align2::LEFT_TOP,
                     format!("{}  {:.1}s", c.name(), c.duration()), font.clone(), egui::Color32::WHITE);
-                let border = if i == self.selected { egui::Stroke::new(2.5, ACCENT) }
+                let chosen = i == self.selected || self.marked.contains(&i);
+                let border = if chosen { egui::Stroke::new(2.5, ACCENT) }
                     else { egui::Stroke::new(1.0, egui::Color32::GRAY) };
                 p.rect_stroke(r, 4.0, border);
                 if i > 0 && !c.transition.is_empty() {
@@ -778,9 +890,12 @@ impl App {
                     for (i, r) in rects.iter().enumerate() {
                         if pos.y < r.top() || pos.y > r.bottom() || !r.expand(4.0).contains(pos) { continue; }
                         let edge = (r.width() / 4.0).min(9.0);
-                        if pos.x - r.left() < edge { self.selected = i; return Drag::Left(i); }
-                        if r.right() - pos.x < edge { self.selected = i; return Drag::Right(i); }
-                        self.selected = i;
+                        if pos.x - r.left() < edge { self.marked.clear(); self.selected = i; return Drag::Left(i); }
+                        if r.right() - pos.x < edge { self.marked.clear(); self.selected = i; return Drag::Right(i); }
+                        if !self.marked.contains(&i) && self.selected != i {
+                            self.marked.clear();
+                            self.selected = i;
+                        }
                         return Drag::Move(i);
                     }
                     Drag::Seek
@@ -814,10 +929,7 @@ impl App {
                     p.line_segment([egui::pos2(x, area.top() + 16.0), egui::pos2(x, area.top() + 82.0)],
                         egui::Stroke::new(4.0, egui::Color32::WHITE));
                     if response.drag_stopped() && from < self.project.clips.len() {
-                        let clip = self.project.clips.remove(from);
-                        let to = if to > from { to - 1 } else { to }.min(self.project.clips.len());
-                        self.project.clips.insert(to, clip);
-                        self.select(to);
+                        self.move_selection(to.min(self.project.clips.len()));
                     }
                 }
             }
@@ -826,7 +938,19 @@ impl App {
                 if let Some(pos) = response.interact_pointer_pos() {
                     self.stop();
                     self.time = time_at(pos.x).min(self.project.total());
-                    if let Some((i, _)) = self.project.locate(self.time) { self.selected = i; }
+                    let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+                    if let Some((i, _)) = self.project.locate(self.time) {
+                        if shift {
+                            self.marked.extend(i.min(self.selected)..=i.max(self.selected));
+                        } else if ctrl {
+                            self.marked.insert(self.selected);
+                            if !self.marked.remove(&i) { self.marked.insert(i); self.selected = i; }
+                            else if let Some(&other) = self.marked.iter().next() { self.selected = other; }
+                        } else {
+                            self.marked.clear();
+                            self.selected = i;
+                        }
+                    }
                 }
             }
 
@@ -994,8 +1118,19 @@ impl eframe::App for App {
                 });
             });
         });
-        egui::SidePanel::left("tools").exact_width(230.0).show(ctx, |ui| self.left_panel(ui, ctx));
-        egui::SidePanel::right("props").exact_width(230.0).show(ctx, |ui| self.right_panel(ui));
+        egui::SidePanel::left("tools").exact_width(250.0).show(ctx, |ui| {
+            let index = self.selected;
+            let before = self.project.clips.get(index).cloned();
+            self.left_panel(ui, ctx);
+            self.spread_changes(index, before);
+        });
+        egui::SidePanel::right("props").exact_width(250.0).show(ctx, |ui| {
+            egui::TopBottomPanel::bottom("decor").exact_height(170.0).show_inside(ui, |ui| self.decor_card(ui, ctx));
+            let index = self.selected;
+            let before = self.project.clips.get(index).cloned();
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.right_panel(ui));
+            self.spread_changes(index, before);
+        });
         egui::CentralPanel::default().show(ctx, |ui| self.player_view(ui, ctx));
 
         // Cada cambio terminado queda como un paso de "Deshacer"

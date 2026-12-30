@@ -8,13 +8,15 @@ pub const PREVIEW_H: usize = 240;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Filter { None, Gray, Sepia, Invert, Bright, Dark, Contrast, Blur, Warm, Cool, Vintage, Vivid,
-    Vignette, Sharpen, Grain, Pixel, Sketch, Negative, Cross, Cinema }
+    Vignette, Sharpen, Grain, Pixel, Sketch, Negative, Cross, Cinema,
+    Sunset, Mint, Pink, TealOrange, Faded, Night, Noir, Vhs, Dream, Golden, Poster, Mirror }
 
 impl Filter {
-    pub const ALL: [Filter; 20] = [Filter::None, Filter::Gray, Filter::Sepia, Filter::Invert,
+    pub const ALL: [Filter; 32] = [Filter::None, Filter::Gray, Filter::Sepia, Filter::Invert,
         Filter::Bright, Filter::Dark, Filter::Contrast, Filter::Blur, Filter::Warm, Filter::Cool,
         Filter::Vintage, Filter::Vivid, Filter::Vignette, Filter::Sharpen, Filter::Grain, Filter::Pixel,
-        Filter::Sketch, Filter::Negative, Filter::Cross, Filter::Cinema];
+        Filter::Sketch, Filter::Negative, Filter::Cross, Filter::Cinema,
+        Filter::Sunset, Filter::Mint, Filter::Pink, Filter::TealOrange, Filter::Faded, Filter::Night, Filter::Noir, Filter::Vhs, Filter::Dream, Filter::Golden, Filter::Poster, Filter::Mirror];
     pub fn name(self) -> &'static str {
         match self {
             Filter::None => "Ninguno", Filter::Gray => "Blanco y negro", Filter::Sepia => "Sepia",
@@ -24,6 +26,18 @@ impl Filter {
             Filter::Vignette => "Vineta", Filter::Sharpen => "Nitidez", Filter::Grain => "Grano de cine",
             Filter::Pixel => "Pixelado", Filter::Sketch => "Dibujo", Filter::Negative => "Negativo",
             Filter::Cross => "Revelado cruzado", Filter::Cinema => "Barras de cine",
+            Filter::Sunset => "Atardecer",
+            Filter::Mint => "Menta",
+            Filter::Pink => "Rosa Bocchi",
+            Filter::TealOrange => "Cine azul y naranja",
+            Filter::Faded => "Desteñido",
+            Filter::Night => "Noche",
+            Filter::Noir => "Noir",
+            Filter::Vhs => "VHS",
+            Filter::Dream => "Ensueño",
+            Filter::Golden => "Dorado",
+            Filter::Poster => "Poster",
+            Filter::Mirror => "Caleidoscopio",
         }
     }
     fn chain(self) -> Option<&'static str> {
@@ -48,6 +62,18 @@ impl Filter {
             Filter::Negative => "curves=preset=color_negative",
             Filter::Cross => "curves=preset=cross_process",
             Filter::Cinema => "drawbox=y=0:h=ih*0.12:t=fill:c=black,drawbox=y=ih*0.88:h=ih*0.12:t=fill:c=black",
+            Filter::Sunset => "colorbalance=rs=.3:gs=.05:bs=-.3:rh=.15",
+            Filter::Mint => "colorbalance=gs=.2:gm=.1:bs=.05",
+            Filter::Pink => "colorbalance=rs=.2:bs=.1:rm=.2:gm=-.1:bm=.1",
+            Filter::TealOrange => "colorbalance=rs=-.2:bs=.25:rh=.2:bh=-.2",
+            Filter::Faded => "curves=all='0/0.12 1/0.88'",
+            Filter::Night => "eq=brightness=-0.1:saturation=0.7,colorbalance=bs=.3:bm=.2",
+            Filter::Noir => "hue=s=0,eq=contrast=1.6",
+            Filter::Vhs => "rgbashift=rh=3:bh=-3,noise=alls=10:allf=t",
+            Filter::Dream => "gblur=sigma=1.2,eq=brightness=0.06:saturation=1.2",
+            Filter::Golden => "colorbalance=rm=.2:gm=.1:bm=-.25",
+            Filter::Poster => "lutrgb=r='trunc(val/64)*64+32':g='trunc(val/64)*64+32':b='trunc(val/64)*64+32'",
+            Filter::Mirror => "format=rgb24,split[ml][mr];[mr]crop=trunc(iw/2):ih:0:0,hflip[mf];[ml][mf]overlay=x=W-w:y=0",
         })
     }
 }
@@ -104,6 +130,14 @@ pub struct Clip {
     pub contrast: i32,
     pub saturation: i32,
     pub hue: i32,
+    pub temperature: i32,
+    pub exposure: i32,
+    pub grain: i32,
+    pub sharpness: i32,
+    pub vignette: i32,
+    pub blur: i32,
+    pub fade: i32,
+    pub strength: u32, // intensidad del filtro, %
     pub transition: &'static str,
     pub fade_in: Fade,
     pub fade_out: Fade,
@@ -125,7 +159,8 @@ impl Clip {
             zoom: 100, transition: "", brightness: 0, contrast: 0, saturation: 0, hue: 0, fade_in: Fade::None,
             fade_out: Fade::None, rotation: 0, flip_h: false, flip_v: false, filter: Filter::None,
             text: String::new(), text_size: 8, text_pos: 2,
-            text_color: 0, text_box: false }
+            text_color: 0, text_box: false,
+            temperature: 0, exposure: 0, grain: 0, sharpness: 0, vignette: 0, blur: 0, fade: 0, strength: 100 }
     }
     /// Duracion en la linea de tiempo (ya con la velocidad aplicada).
     pub fn duration(&self) -> f64 { (self.end - self.start).max(0.1) / self.speed }
@@ -183,6 +218,17 @@ impl Project {
         }
         self.clips.last().map(|c| (self.clips.len() - 1, (c.duration() - 0.05).max(0.0)))
     }
+}
+
+/// Copia a `target` solo los ajustes que cambiaron entre `old` y `new` (seleccion multiple).
+pub fn spread(old: &Clip, new: &Clip, target: &mut Clip) {
+    macro_rules! copy {
+        ($($f:ident),*) => { $( if old.$f != new.$f { target.$f = new.$f.clone(); } )* };
+    }
+    copy!(mute, volume, zoom, transition, brightness, contrast, saturation, hue, temperature, exposure,
+        grain, sharpness, vignette, blur, fade, strength, fade_in, fade_out, rotation, flip_h, flip_v,
+        filter, text, text_size, text_pos, text_color, text_box);
+    if old.speed != new.speed && matches!(target.source, Source::Video(_)) { target.speed = new.speed; }
 }
 
 /// Deshacer y rehacer guardando copias del proyecto (solo datos, no video).
@@ -269,12 +315,30 @@ pub fn video_filter(c: &Clip, w: usize, h: usize, work: &Path) -> Result<String,
     if c.zoom > 100 { f.push(format!("crop=iw*100/{0}:ih*100/{0}", c.zoom)); }
     f.push(format!("scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2"));
     f.push(format!("pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"));
-    if let Some(x) = c.filter.chain() { f.push(x.into()); }
+    if let Some(x) = c.filter.chain() {
+        if c.strength >= 100 {
+            f.push(x.into());
+        } else if c.strength > 0 {
+            // Mezcla la imagen filtrada sobre la original
+            f.push(format!("format=yuv420p,split[so][sf];[sf]{x},format=yuv420p[sg];\
+[sg][so]blend=all_opacity={:.2}", c.strength as f64 / 100.0));
+        }
+    }
     if c.brightness != 0 || c.contrast != 0 || c.saturation != 0 {
         f.push(format!("eq=brightness={:.3}:contrast={:.3}:saturation={:.3}",
             c.brightness as f64 / 200.0, 1.0 + c.contrast as f64 / 100.0, 1.0 + c.saturation as f64 / 100.0));
     }
     if c.hue != 0 { f.push(format!("hue=h={}", c.hue)); }
+    if c.temperature != 0 {
+        let t = c.temperature as f64 / 400.0;
+        f.push(format!("colorbalance=rm={t:.3}:bm={:.3}", -t));
+    }
+    if c.exposure != 0 { f.push(format!("eq=gamma={:.3}", 2f64.powf(c.exposure as f64 / 100.0))); }
+    if c.fade > 0 { f.push(format!("curves=all='0/{:.3} 1/1'", c.fade as f64 / 250.0)); }
+    if c.blur > 0 { f.push(format!("gblur=sigma={:.2}", c.blur as f64 / 12.0)); }
+    if c.sharpness > 0 { f.push(format!("unsharp=5:5:{:.2}", c.sharpness as f64 / 50.0)); }
+    if c.vignette > 0 { f.push(format!("vignette=angle={:.3}", c.vignette as f64 / 100.0 * 1.2)); }
+    if c.grain > 0 { f.push(format!("noise=alls={}:allf=t", (c.grain * 2 / 5).max(1))); }
     if !c.text.trim().is_empty() {
         let font = system_font().ok_or("No encontre una fuente para el texto")?;
         fs::copy(font, work.join("font.ttf")).map_err(|e| e.to_string())?;
@@ -522,6 +586,38 @@ mod tests {
         h.undo(&mut p);
         h.undo(&mut p);
         assert!(p.clips.is_empty() && !h.can_undo() && h.can_redo());
+    }
+
+    #[test]
+    fn multi_edit() {
+        let a = Clip::new(Source::Color, 60.0, false);
+        let mut b = a.clone();
+        b.filter = Filter::Warm;
+        let mut other = a.clone();
+        other.end = 9.0;
+        other.zoom = 150;
+        spread(&a, &b, &mut other);
+        assert_eq!((other.filter, other.end, other.zoom), (Filter::Warm, 9.0, 150));
+    }
+
+    #[test]
+    fn adjustments_and_strength() {
+        let d = std::env::temp_dir().join("bocchi ajustes");
+        let mut c = Clip::new(Source::Color, 60.0, false);
+        let pixel = |c: &Clip| frame(c, 0.0, PREVIEW_W, PREVIEW_H, &d).unwrap()[0] as i32;
+        let base = pixel(&c);
+        c.filter = Filter::Invert;
+        let full = pixel(&c);
+        c.strength = 25;
+        let quarter = pixel(&c);
+        assert!((quarter - (base * 3 + full) / 4).abs() < 12, "{base} {quarter} {full}");
+        (c.temperature, c.exposure, c.grain, c.sharpness, c.vignette, c.blur, c.fade) =
+            (50, -30, 60, 60, 60, 40, 30);
+        for f in Filter::ALL {
+            c.filter = f;
+            c.strength = 60;
+            frame(&c, 0.0, PREVIEW_W, PREVIEW_H, &d).unwrap_or_else(|e| panic!("{f:?}: {e}"));
+        }
     }
 
     #[test]
