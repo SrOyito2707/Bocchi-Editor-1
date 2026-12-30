@@ -7,29 +7,64 @@ pub const PREVIEW_W: usize = 426;
 pub const PREVIEW_H: usize = 240;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Filter { None, Gray, Sepia, Invert, Bright, Dark, Contrast, Blur }
+pub enum Filter { None, Gray, Sepia, Invert, Bright, Dark, Contrast, Blur, Warm, Cool, Vintage, Vivid,
+    Vignette, Sharpen, Grain, Pixel, Sketch, Negative, Cross, Cinema }
 
 impl Filter {
-    pub const ALL: [Filter; 8] = [Filter::None, Filter::Gray, Filter::Sepia, Filter::Invert,
-        Filter::Bright, Filter::Dark, Filter::Contrast, Filter::Blur];
+    pub const ALL: [Filter; 20] = [Filter::None, Filter::Gray, Filter::Sepia, Filter::Invert,
+        Filter::Bright, Filter::Dark, Filter::Contrast, Filter::Blur, Filter::Warm, Filter::Cool,
+        Filter::Vintage, Filter::Vivid, Filter::Vignette, Filter::Sharpen, Filter::Grain, Filter::Pixel,
+        Filter::Sketch, Filter::Negative, Filter::Cross, Filter::Cinema];
     pub fn name(self) -> &'static str {
         match self {
             Filter::None => "Ninguno", Filter::Gray => "Blanco y negro", Filter::Sepia => "Sepia",
             Filter::Invert => "Invertir", Filter::Bright => "Mas brillo", Filter::Dark => "Mas oscuro",
-            Filter::Contrast => "Contraste", Filter::Blur => "Desenfoque",
+            Filter::Contrast => "Contraste", Filter::Blur => "Desenfoque", Filter::Warm => "Calido",
+            Filter::Cool => "Frio", Filter::Vintage => "Vintage", Filter::Vivid => "Vivo",
+            Filter::Vignette => "Vineta", Filter::Sharpen => "Nitidez", Filter::Grain => "Grano de cine",
+            Filter::Pixel => "Pixelado", Filter::Sketch => "Dibujo", Filter::Negative => "Negativo",
+            Filter::Cross => "Revelado cruzado", Filter::Cinema => "Barras de cine",
         }
     }
     fn chain(self) -> Option<&'static str> {
-        match self {
-            Filter::None => None,
-            Filter::Gray => Some("hue=s=0"),
-            Filter::Sepia => Some("colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131"),
-            Filter::Invert => Some("negate"),
-            Filter::Bright => Some("eq=brightness=0.15"),
-            Filter::Dark => Some("eq=brightness=-0.15"),
-            Filter::Contrast => Some("eq=contrast=1.4"),
-            Filter::Blur => Some("boxblur=4:1"),
-        }
+        Some(match self {
+            Filter::None => return None,
+            Filter::Gray => "hue=s=0",
+            Filter::Sepia => "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131",
+            Filter::Invert => "negate",
+            Filter::Bright => "eq=brightness=0.15",
+            Filter::Dark => "eq=brightness=-0.15",
+            Filter::Contrast => "eq=contrast=1.4",
+            Filter::Blur => "boxblur=4:1",
+            Filter::Warm => "colorbalance=rs=.2:bs=-.2:rm=.1:bm=-.1",
+            Filter::Cool => "colorbalance=rs=-.2:bs=.2:rm=-.1:bm=.1",
+            Filter::Vintage => "curves=preset=vintage",
+            Filter::Vivid => "eq=saturation=1.6:contrast=1.1",
+            Filter::Vignette => "vignette",
+            Filter::Sharpen => "unsharp=5:5:1.2",
+            Filter::Grain => "noise=alls=18:allf=t",
+            Filter::Pixel => "pixelize=w=8:h=8",
+            Filter::Sketch => "edgedetect=mode=colormix",
+            Filter::Negative => "curves=preset=color_negative",
+            Filter::Cross => "curves=preset=cross_process",
+            Filter::Cinema => "drawbox=y=0:h=ih*0.12:t=fill:c=black,drawbox=y=ih*0.88:h=ih*0.12:t=fill:c=black",
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Aspect { #[default] Wide, Tall, Square }
+
+impl Aspect {
+    pub const ALL: [(Aspect, &'static str); 3] =
+        [(Aspect::Wide, "16:9"), (Aspect::Tall, "9:16"), (Aspect::Square, "1:1")];
+    /// Tamano de salida; `p` es el lado corto (480p, 720p...).
+    pub fn size(self, p: usize) -> (usize, usize) {
+        let long = (p * 16 / 9 + 1) / 2 * 2;
+        match self { Aspect::Wide => (long, p), Aspect::Tall => (p, long), Aspect::Square => (p, p) }
+    }
+    pub fn preview(self) -> (usize, usize) {
+        match self { Aspect::Wide => (PREVIEW_W, PREVIEW_H), Aspect::Tall => (136, 240), Aspect::Square => (240, 240) }
     }
 }
 
@@ -38,6 +73,18 @@ pub enum Source { Video(PathBuf), Image(PathBuf), Color }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Fade { None, Black, White }
+
+/// Transicion desde el clip anterior (nombre del filtro xfade de FFmpeg).
+pub const TRANSITIONS: [(&str, &str); 20] = [("", "Ninguna"), ("fade", "Disolver"),
+    ("fadeblack", "Por negro"), ("fadewhite", "Por blanco"), ("dissolve", "Granulado"),
+    ("wipeleft", "Barrido izq."), ("wiperight", "Barrido der."), ("wipeup", "Barrido arriba"),
+    ("wipedown", "Barrido abajo"), ("slideleft", "Deslizar izq."), ("slideright", "Deslizar der."),
+    ("slideup", "Deslizar arriba"), ("slidedown", "Deslizar abajo"), ("smoothleft", "Suave izq."),
+    ("smoothright", "Suave der."), ("circleopen", "Circulo abre"), ("circleclose", "Circulo cierra"),
+    ("radial", "Reloj"), ("zoomin", "Acercar"), ("pixelize", "Pixelado")];
+
+pub const TEXT_COLORS: [(&str, &str); 4] =
+    [("white", "Blanco"), ("yellow", "Amarillo"), ("0xF49ABE", "Rosa"), ("black", "Negro")];
 
 /// Duracion de cada fundido, en segundos.
 const FADE: f64 = 0.5;
@@ -57,6 +104,7 @@ pub struct Clip {
     pub contrast: i32,
     pub saturation: i32,
     pub hue: i32,
+    pub transition: &'static str,
     pub fade_in: Fade,
     pub fade_out: Fade,
     pub rotation: u32, // 0, 90, 180, 270
@@ -66,15 +114,18 @@ pub struct Clip {
     pub text: String,
     pub text_size: u32, // % de la altura
     pub text_pos: u32,  // 0 arriba, 1 centro, 2 abajo
+    pub text_color: u32, // indice de TEXT_COLORS
+    pub text_box: bool,
 }
 
 impl Clip {
     pub fn new(source: Source, length: f64, has_audio: bool) -> Clip {
         let end = if matches!(source, Source::Video(_)) { length } else { 3.0 };
         Clip { source, start: 0.0, end, length, has_audio, mute: false, volume: 100, speed: 1.0,
-            zoom: 100, brightness: 0, contrast: 0, saturation: 0, hue: 0, fade_in: Fade::None,
+            zoom: 100, transition: "", brightness: 0, contrast: 0, saturation: 0, hue: 0, fade_in: Fade::None,
             fade_out: Fade::None, rotation: 0, flip_h: false, flip_v: false, filter: Filter::None,
-            text: String::new(), text_size: 8, text_pos: 2 }
+            text: String::new(), text_size: 8, text_pos: 2,
+            text_color: 0, text_box: false }
     }
     /// Duracion en la linea de tiempo (ya con la velocidad aplicada).
     pub fn duration(&self) -> f64 { (self.end - self.start).max(0.1) / self.speed }
@@ -109,6 +160,7 @@ impl Clip {
         b.start = at;
         a.fade_out = Fade::None;
         b.fade_in = Fade::None;
+        b.transition = "";
         Some((a, b))
     }
 }
@@ -117,7 +169,7 @@ impl Clip {
 pub struct Music { pub path: PathBuf, pub volume: u32 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
-pub struct Project { pub clips: Vec<Clip>, pub music: Option<Music> }
+pub struct Project { pub clips: Vec<Clip>, pub music: Option<Music>, pub aspect: Aspect }
 
 impl Project {
     pub fn total(&self) -> f64 { self.clips.iter().map(|c| c.duration()).sum() }
@@ -228,9 +280,12 @@ pub fn video_filter(c: &Clip, w: usize, h: usize, work: &Path) -> Result<String,
         fs::copy(font, work.join("font.ttf")).map_err(|e| e.to_string())?;
         fs::write(work.join("text.txt"), &c.text).map_err(|e| e.to_string())?;
         let y = ["h*0.06", "(h-th)/2", "h-th-h*0.06"][c.text_pos.min(2) as usize];
+        let color = TEXT_COLORS[(c.text_color as usize).min(3)].0;
+        let border = if color == "black" { "white" } else { "black" };
+        let boxed = if c.text_box { ":box=1:boxcolor=gray@0.6:boxborderw=8" } else { "" };
         let size = (h as u32 * c.text_size / 100).max(8);
         f.push(format!("drawtext=fontfile=font.ttf:textfile=text.txt:expansion=none:fontsize={size}:\
-fontcolor=white:borderw=2:bordercolor=black:x=(w-tw)/2:y={y}"));
+fontcolor={color}:borderw=2:bordercolor={border}:x=(w-tw)/2:y={y}{boxed}"));
     }
     f.push("format=yuv420p".into());
     Ok(f.join(","))
@@ -268,6 +323,31 @@ fn timed_filter(c: &Clip, w: usize, h: usize, work: &Path, offset: f64) -> Resul
     Ok(f)
 }
 
+/// Mezcla el ultimo cuadro del clip anterior con el comienzo del actual.
+/// Agrega la entrada y el filtro al comando; no cambia la duracion del clip.
+#[allow(clippy::too_many_arguments)]
+fn video_args(cmd: &mut Command, prev: Option<&Clip>, c: &Clip, w: usize, h: usize, work: &Path,
+              offset: f64, fps: u32, index: usize) -> Result<(), String> {
+    let prev = prev.filter(|_| !c.transition.is_empty() && offset < 0.01);
+    let Some(prev) = prev else {
+        let vf = format!("{},fps={fps}", timed_filter(c, w, h, work, offset)?);
+        cmd.args(["-map", "0:v:0", "-vf", &vf]);
+        return Ok(());
+    };
+    // Primero el cuadro anterior, porque ambos usan los mismos archivos de texto
+    let last = frame(prev, (prev.end - 0.15).max(prev.start), w, h, work)
+        .or_else(|_| frame(prev, prev.start, w, h, work))?;
+    fs::write(work.join("prev.raw"), last).map_err(|e| e.to_string())?;
+    cmd.args(["-stream_loop", "-1", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{w}x{h}"),
+        "-framerate", &fps.to_string(), "-i", "prev.raw"]);
+    let same = format!("fps={fps},settb=AVTB,format=yuv420p,setsar=1");
+    let graph = format!("[0:v]{},{same}[b];[{index}:v]{same}[a];\
+[a][b]xfade=transition={}:duration={:.3}:offset=0[v]",
+        timed_filter(c, w, h, work, offset)?, c.transition, (c.duration() / 2.0).min(FADE));
+    cmd.args(["-filter_complex", &graph, "-map", "[v]"]);
+    Ok(())
+}
+
 fn audio_filter(c: &Clip, offset: f64) -> String {
     let mut f = Vec::new();
     let mut s = c.speed;
@@ -295,13 +375,13 @@ pub fn frame(c: &Clip, at: f64, w: usize, h: usize, work: &Path) -> Result<Vec<u
 }
 
 /// Comando que emite cuadros seguidos para ver el video dentro del programa.
-pub fn stream(c: &Clip, offset: f64, fps: u32, work: &Path) -> Result<Command, String> {
+pub fn stream(prev: Option<&Clip>, c: &Clip, offset: f64, fps: u32, (w, h): (usize, usize), work: &Path) -> Result<Command, String> {
     fs::create_dir_all(work).map_err(|e| e.to_string())?;
-    let vf = format!("{},fps={fps}", timed_filter(c, PREVIEW_W, PREVIEW_H, work, offset)?);
     let mut cmd = tool("ffmpeg");
     cmd.current_dir(work).args(["-v", "error", "-threads", "1"]);
     input(&mut cmd, c, c.source_time(offset));
-    cmd.args(["-t", &format!("{:.3}", (c.duration() - offset).max(0.05)), "-an", "-vf", &vf,
+    video_args(&mut cmd, prev, c, w, h, work, offset, fps, 1)?;
+    cmd.args(["-t", &format!("{:.3}", (c.duration() - offset).max(0.05)), "-an",
         "-pix_fmt", "rgba", "-f", "rawvideo", "-"]);
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     Ok(cmd)
@@ -352,6 +432,7 @@ pub fn freeze(c: &Clip, at: f64, work: &Path) -> Result<Clip, String> {
     still.source = Source::Image(png);
     (still.start, still.end, still.length, still.speed, still.has_audio) = (0.0, 2.0, 60.0, 1.0, false);
     (still.fade_in, still.fade_out) = (Fade::None, Fade::None);
+    still.transition = "";
     Ok(still)
 }
 
@@ -365,11 +446,10 @@ pub fn export(project: &Project, out: &Path, height: usize, work: &Path,
     if overwrites { return Err("No guardes encima de un archivo original".into()); }
     let out = std::path::absolute(out).map_err(|e| e.to_string())?;
     fs::create_dir_all(work).map_err(|e| e.to_string())?;
-    let width = (height * 16 / 9 + 1) / 2 * 2;
+    let (width, height) = project.aspect.size(height);
     let mut list = String::new();
     for (i, c) in clips.iter().enumerate() {
         progress(i);
-        let vf = timed_filter(c, width, height, work, 0.0)?;
         let name = format!("part{i:04}.mp4");
         let mut cmd = tool("ffmpeg");
         cmd.current_dir(work).args(["-v", "error", "-y"]);
@@ -377,8 +457,10 @@ pub fn export(project: &Project, out: &Path, height: usize, work: &Path,
         let real_audio = c.has_audio && !c.mute;
         if !real_audio { cmd.args(["-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo"]); }
         let af = if real_audio { format!("{},apad", audio_filter(c, 0.0)) } else { "apad".into() };
-        cmd.args(["-map", "0:v:0", "-map", if real_audio { "0:a:0" } else { "1:a:0" }]);
-        cmd.args(["-t", &format!("{:.3}", c.duration()), "-vf", &vf, "-r", "30", "-af", &af, "-shortest",
+        let prev = i.checked_sub(1).map(|p| &clips[p]);
+        video_args(&mut cmd, prev, c, width, height, work, 0.0, 30, if real_audio { 1 } else { 2 })?;
+        cmd.args(["-map", if real_audio { "0:a:0" } else { "1:a:0" }]);
+        cmd.args(["-t", &format!("{:.3}", c.duration()), "-r", "30", "-af", &af, "-shortest",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-threads", "2",
             "-c:a", "aac", "-ar", "44100", "-ac", "2", "-video_track_timescale", "30000", &name]);
         run(cmd)?;
@@ -482,21 +564,43 @@ mod tests {
             let data = run_stream(c, 0.3, &d);
             assert!(data >= PREVIEW_W * PREVIEW_H * 4 && data % (PREVIEW_W * PREVIEW_H * 4) == 0);
         }
+        let size = PREVIEW_W * PREVIEW_H * 4;
+        for (id, name) in TRANSITIONS {
+            let mut next = all[2].clone();
+            next.transition = id;
+            next.text = "texto".into();
+            let cmd = stream(Some(&all[0]), &next, 0.0, 12, (PREVIEW_W, PREVIEW_H), &d).unwrap();
+            let data = run(cmd).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let frames = data.len() / size;
+            let expected = (next.duration() * 12.0) as usize;
+            assert!(data.len() % size == 0 && frames.abs_diff(expected) <= 2, "{name}: {frames} {expected}");
+        }
+        (all[1].transition, all[2].transition, all[3].transition) = ("fade", "slideleft", "pixelize");
         let still = freeze(&all[1], all[1].start + 0.5, &d).unwrap();
         all.push(still);
         let music = d.join("musica.wav");
         let mut c = tool("ffmpeg");
         c.args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=200:d=3"]).arg(&music);
         run(c).unwrap();
-        let project = Project { clips: all, music: Some(open_music(&music).unwrap()) };
+        let project = Project { clips: all, music: Some(open_music(&music).unwrap()), aspect: Aspect::Wide };
         let out = d.join("salida final.mp4");
         export(&project, &out, 480, &d, &|_| {}).unwrap();
         let len = open(&out).unwrap().length;
         assert!((len - project.total()).abs() < 0.6, "duracion {len} vs {}", project.total());
+        for (aspect, _) in Aspect::ALL {
+            let (w, h) = aspect.preview();
+            let mut c = project.clips[1].clone();
+            (c.text, c.text_box, c.text_color) = ("hola".into(), true, 2);
+            assert_eq!(frame(&c, c.start, w, h, &d).unwrap().len(), w * h * 4);
+            let mut p = project.clone();
+            p.aspect = aspect;
+            let other = d.join("formato.mp4");
+            export(&p, &other, 360, &d, &|_| {}).unwrap();
+        }
         assert!(export(&project, &v, 480, &d, &|_| {}).is_err());
     }
 
     fn run_stream(c: &Clip, offset: f64, d: &Path) -> usize {
-        run(stream(c, offset, 12, d).unwrap()).unwrap().len()
+        run(stream(None, c, offset, 12, (PREVIEW_W, PREVIEW_H), d).unwrap()).unwrap().len()
     }
 }

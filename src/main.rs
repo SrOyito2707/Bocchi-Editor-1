@@ -25,6 +25,20 @@ pad={size}:{size}:(ow-iw)/2:(oh-ih)/2:color=black@0");
     (out.stdout.len() == size * size * 4).then_some(out.stdout)
 }
 
+const GIF: usize = 130;
+
+/// Cuadros del GIF que el usuario ponga junto al programa (maximo 60).
+fn load_gif(name: &str) -> Option<Vec<u8>> {
+    let path = std::env::current_exe().ok()?.parent()?.join(name);
+    if !path.exists() { return None; }
+    let vf = format!("fps=10,scale={GIF}:{GIF}:force_original_aspect_ratio=decrease,format=rgba,\
+pad={GIF}:{GIF}:(ow-iw)/2:(oh-ih)/2:color=black@0");
+    let out = tool("ffmpeg").args(["-v", "error", "-i"]).arg(path)
+        .args(["-vf", &vf, "-frames:v", "60", "-pix_fmt", "rgba", "-f", "rawvideo", "-"])
+        .output().ok()?;
+    (!out.stdout.is_empty()).then_some(out.stdout)
+}
+
 /// Icono: usa icon.png junto al programa; si no existe, un triangulo de "play".
 fn icon() -> egui::IconData {
     const S: usize = 64;
@@ -84,7 +98,17 @@ enum LeftTab { Media, Audio, Text, Filters, Transitions }
 enum RightTab { Video, Speed, Adjust }
 
 #[derive(Clone, Copy)]
-enum Drag { Seek, Left(usize), Right(usize) }
+enum Drag { Seek, Left(usize), Right(usize), Move(usize) }
+
+/// Ventana que se muestra mientras se exporta.
+#[derive(Default)]
+struct ExportView {
+    thumb: Option<egui::TextureHandle>,
+    gif: Vec<egui::TextureHandle>,
+    done: usize,
+    total: usize,
+    message: Option<String>,
+}
 
 enum Msg {
     Opened(Result<Clip, String>),
@@ -93,6 +117,8 @@ enum Msg {
     Preview(Result<Vec<u8>, String>),
     Thumb(String, Option<Vec<u8>>),
     Progress(usize, usize),
+    ExportThumb(Option<Vec<u8>>),
+    Gif(Vec<u8>),
     Done(Result<String, String>),
 }
 
@@ -119,10 +145,11 @@ fn play_thread(p: Project, from: f64, work: PathBuf, stop: Arc<AtomicBool>, tx: 
     let _music = Kill(p.music.as_ref().and_then(|m| play_music(m, from, p.total() - from).spawn().ok()));
     for (i, c) in p.clips.iter().enumerate().skip(first) {
         if stop.load(Ordering::Relaxed) { return; }
-        let child = stream(c, offset, FPS, &work).and_then(|mut cmd| cmd.spawn().map_err(|e| e.to_string()));
+        let child = stream(i.checked_sub(1).map(|x| &p.clips[x]), c, offset, FPS, p.aspect.preview(), &work).and_then(|mut cmd| cmd.spawn().map_err(|e| e.to_string()));
         let mut video = match child { Ok(v) => Kill(Some(v)), Err(e) => return end(Some(e)) };
         let Some(mut out) = video.0.as_mut().and_then(|v| v.stdout.take()) else { return end(None) };
-        let mut buf = vec![0u8; PREVIEW_W * PREVIEW_H * 4];
+        let (pw, ph) = p.aspect.preview();
+        let mut buf = vec![0u8; pw * ph * 4];
         if out.read_exact(&mut buf).is_err() { offset = 0.0; continue; }
         let _audio = Kill(play_audio(c, offset).and_then(|mut a| a.spawn().ok()));
         let clock = Instant::now();
@@ -160,6 +187,8 @@ struct App {
     left: LeftTab,
     right: RightTab,
     dark: bool,
+    help: bool,
+    exporting: Option<ExportView>,
     height: usize,
     status: String,
     busy: bool,
@@ -186,10 +215,14 @@ impl App {
     fn new(ctx: &egui::Context) -> App {
         // Imagen opcional del usuario para la pantalla de bienvenida
         let art = load_image("welcome.png", 320).map(|data| image_from(ctx, "welcome", 320, 320, &data));
-        ctx.all_styles_mut(|s| s.visuals.selection.bg_fill = ACCENT);
+        ctx.all_styles_mut(|s| {
+            s.visuals.selection.bg_fill = ACCENT;
+            s.spacing.item_spacing = egui::vec2(8.0, 6.0);
+            s.spacing.button_padding = egui::vec2(8.0, 4.0);
+        });
         let (tx, rx) = channel();
         App { welcome: true, art, project: Project::default(), history: History::default(), selected: 0,
-            time: 0.0, zoom: 40.0, drag: None, left: LeftTab::Media, right: RightTab::Video, dark: true,
+            time: 0.0, zoom: 40.0, drag: None, left: LeftTab::Media, right: RightTab::Video, dark: true, help: false, exporting: None,
             height: 480, status: "Importa o arrastra videos e imagenes".into(), busy: false,
             previewing: false, shown: String::new(), texture: None, thumbs: HashMap::new(),
             thumbing: false, player: None, playing: Project::default(), tx, rx,
@@ -224,9 +257,16 @@ impl App {
         self.busy = true;
         let (tx, ctx2, project, h) = (self.tx.clone(), ctx.clone(), self.project.clone(), self.height);
         let work = self.work.join("export");
+        let thumbs = self.work.join("export-thumb");
+        self.exporting = Some(ExportView { total: project.clips.len(), ..Default::default() });
         self.job(ctx, move || {
             let total = project.clips.len();
+            if let Some(frames) = load_gif("export.gif") { let _ = tx.send(Msg::Gif(frames)); }
             let result = export(&project, &out, h, &work, &|i| {
+                if let Some(c) = project.clips.get(i) {
+                    let middle = c.source_time(c.duration() / 2.0);
+                    let _ = tx.send(Msg::ExportThumb(frame(c, middle, PREVIEW_W, PREVIEW_H, &thumbs).ok()));
+                }
                 let _ = tx.send(Msg::Progress(i, total));
                 ctx2.request_repaint();
             });
@@ -253,7 +293,10 @@ impl App {
                 Msg::Preview(r) => {
                     self.previewing = false;
                     match r {
-                        Ok(d) => self.texture = Some(image_from(ctx, "preview", PREVIEW_W, PREVIEW_H, &d)),
+                        Ok(d) => {
+                            let (w, h) = self.project.aspect.preview();
+                            if d.len() == w * h * 4 { self.texture = Some(image_from(ctx, "preview", w, h, &d)); }
+                        }
                         Err(e) => { self.texture = None; self.status = e; }
                     }
                 }
@@ -262,12 +305,25 @@ impl App {
                     let tex = data.map(|d| image_from(ctx, &key, 80, 46, &d));
                     self.thumbs.insert(key, tex);
                 }
-                Msg::Progress(i, n) => self.status = if i < n {
-                    format!("Exportando clip {} de {n}...", i + 1)
-                } else {
-                    "Uniendo clips...".into()
-                },
-                Msg::Done(r) => { self.busy = false; self.status = r.unwrap_or_else(|e| e); }
+                Msg::Progress(i, n) => {
+                    if let Some(v) = &mut self.exporting { (v.done, v.total) = (i, n); }
+                }
+                Msg::ExportThumb(data) => {
+                    if let Some(v) = &mut self.exporting {
+                        v.thumb = data.map(|d| image_from(ctx, "export-thumb", PREVIEW_W, PREVIEW_H, &d));
+                    }
+                }
+                Msg::Gif(data) => {
+                    if let Some(v) = &mut self.exporting {
+                        v.gif = data.chunks_exact(GIF * GIF * 4)
+                            .map(|f| image_from(ctx, "gif", GIF, GIF, f)).collect();
+                    }
+                }
+                Msg::Done(r) => {
+                    self.busy = false;
+                    self.status = r.unwrap_or_else(|e| e);
+                    if let Some(v) = &mut self.exporting { v.message = Some(self.status.clone()); }
+                }
             }
         }
     }
@@ -303,7 +359,8 @@ impl App {
                 match m {
                     Play::Frame(t, d) => {
                         self.time = t;
-                        self.texture = Some(image_from(ctx, "preview", PREVIEW_W, PREVIEW_H, &d));
+                        let (w, h) = self.playing.aspect.preview();
+                        self.texture = Some(image_from(ctx, "preview", w, h, &d));
                         if let Some((i, _)) = self.project.locate(t) { self.selected = i; }
                     }
                     Play::End(e) => ended = Some(e),
@@ -337,12 +394,13 @@ impl App {
         let Some((i, offset)) = self.project.locate(self.time) else { self.texture = None; return };
         let c = self.project.clips[i].clone();
         let at = c.source_time(offset);
-        let key = format!("{c:?}{at:.1}");
+        let (w, h) = self.project.aspect.preview();
+        let key = format!("{c:?}{at:.1}{w}");
         if self.previewing || key == self.shown { return; }
         self.shown = key;
         self.previewing = true;
         let work = self.work.join("preview");
-        self.job(ctx, move || Msg::Preview(frame(&c, at, PREVIEW_W, PREVIEW_H, &work)));
+        self.job(ctx, move || Msg::Preview(frame(&c, at, w, h, &work)));
     }
 
     fn split(&mut self) {
@@ -383,6 +441,57 @@ impl App {
         if key(egui::Modifiers::NONE, egui::Key::Delete) { self.delete(); }
     }
 
+    fn duplicate(&mut self) {
+        if let Some(c) = self.project.clips.get(self.selected).cloned() {
+            self.project.clips.insert(self.selected + 1, c);
+            self.select(self.selected + 1);
+        }
+    }
+
+    fn menus(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        egui::menu::bar(ui, |ui| {
+            ui.menu_button("Archivo", |ui| {
+                if ui.button("Nuevo proyecto").clicked() {
+                    self.stop();
+                    self.project = Project::default();
+                    (self.selected, self.time) = (0, 0.0);
+                    ui.close_menu();
+                }
+                if ui.button("Importar...").clicked() { ui.close_menu(); self.import(ctx); }
+                if ui.button("Agregar musica...").clicked() { ui.close_menu(); self.add_music(ctx); }
+                if ui.add_enabled(!self.busy, egui::Button::new("Exportar...")).clicked() {
+                    ui.close_menu();
+                    self.export_dialog(ctx);
+                }
+            });
+            ui.menu_button("Editar", |ui| {
+                if ui.button("Deshacer  Ctrl+Z").clicked() { ui.close_menu(); self.undo(false); }
+                if ui.button("Rehacer  Ctrl+Y").clicked() { ui.close_menu(); self.undo(true); }
+                if ui.button("Cortar  S").clicked() { ui.close_menu(); self.split(); }
+                if ui.button("Duplicar").clicked() { ui.close_menu(); self.duplicate(); }
+                if ui.button("Borrar  Supr").clicked() { ui.close_menu(); self.delete(); }
+            });
+            ui.menu_button("Ver", |ui| {
+                if ui.button("Tema claro / oscuro").clicked() { ui.close_menu(); self.toggle_theme(ctx); }
+                if ui.button("Pantalla de inicio").clicked() { ui.close_menu(); self.stop(); self.welcome = true; }
+            });
+            if ui.button("Atajos").clicked() { self.help = !self.help; }
+        });
+        egui::Window::new("Atajos de teclado").open(&mut self.help).collapsible(false).resizable(false)
+            .show(ctx, |ui| {
+                for line in ["Espacio: reproducir o pausar", "S: cortar en el cursor", "Supr: borrar el clip",
+                             "Ctrl+Z: deshacer", "Ctrl+Y: rehacer", "Arrastrar bordes: recortar",
+                             "Arrastrar el centro de un clip: moverlo"] {
+                    ui.label(line);
+                }
+            });
+    }
+
+    fn toggle_theme(&mut self, ctx: &egui::Context) {
+        self.dark = !self.dark;
+        ctx.set_theme(if self.dark { egui::Theme::Dark } else { egui::Theme::Light });
+    }
+
     fn top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Bocchi").strong().size(18.0).color(ACCENT));
@@ -391,12 +500,14 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let export = egui::Button::new(egui::RichText::new("Exportar").color(egui::Color32::WHITE)).fill(ACCENT);
                 if ui.add_enabled(!self.busy, export).clicked() { self.export_dialog(ctx); }
+                for (a, name) in Aspect::ALL.iter().rev() {
+                    ui.selectable_value(&mut self.project.aspect, *a, *name);
+                }
                 egui::ComboBox::from_id_salt("res").selected_text(format!("{}p", self.height)).show_ui(ui, |ui| {
                     for h in [360, 480, 720, 1080] { ui.selectable_value(&mut self.height, h, format!("{h}p")); }
                 });
                 if ui.button(if self.dark { "Tema claro" } else { "Tema oscuro" }).clicked() {
-                    self.dark = !self.dark;
-                    ctx.set_theme(if self.dark { egui::Theme::Dark } else { egui::Theme::Light });
+                    self.toggle_theme(ctx);
                 }
             });
         });
@@ -472,11 +583,20 @@ impl App {
                 ui.selectable_value(&mut c.text_pos, v as u32, *name);
             }
         });
+        ui.label("Color");
+        ui.horizontal_wrapped(|ui| {
+            for (i, (_, name)) in TEXT_COLORS.iter().enumerate() {
+                ui.selectable_value(&mut c.text_color, i as u32, *name);
+            }
+        });
+        ui.checkbox(&mut c.text_box, "Fondo detras del texto");
     }
 
     fn filters_tab(&mut self, ui: &mut egui::Ui) {
         let Some(c) = self.project.clips.get_mut(self.selected) else { ui.label("Primero agrega un clip"); return };
-        for f in Filter::ALL { ui.selectable_value(&mut c.filter, f, f.name()); }
+        ui.horizontal_wrapped(|ui| {
+            for f in Filter::ALL { ui.selectable_value(&mut c.filter, f, f.name()); }
+        });
         let chosen = c.filter;
         ui.separator();
         if ui.button("Aplicar a todos").clicked() {
@@ -485,17 +605,27 @@ impl App {
     }
 
     fn transitions_tab(&mut self, ui: &mut egui::Ui) {
-        let Some(c) = self.project.clips.get_mut(self.selected) else { ui.label("Primero agrega un clip"); return };
-        let names = [(Fade::None, "Ninguna"), (Fade::Black, "Fundido negro"), (Fade::White, "Destello blanco")];
+        let index = self.selected;
+        let Some(c) = self.project.clips.get_mut(index) else { ui.label("Primero agrega un clip"); return };
+        ui.label(egui::RichText::new("Desde el clip anterior").strong());
+        if index == 0 {
+            ui.label("Elegi el segundo clip o uno posterior");
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                for (id, name) in TRANSITIONS { ui.selectable_value(&mut c.transition, id, name); }
+            });
+        }
+        let chosen = c.transition;
+        if index > 0 && ui.button("Aplicar a todos").clicked() {
+            for c in self.project.clips.iter_mut().skip(1) { c.transition = chosen; }
+        }
+        ui.separator();
+        let Some(c) = self.project.clips.get_mut(index) else { return };
+        let names = [(Fade::None, "Ninguno"), (Fade::Black, "Fundido negro"), (Fade::White, "Destello blanco")];
         ui.label("Al empezar el clip");
         for (f, name) in names { ui.selectable_value(&mut c.fade_in, f, name); }
         ui.label("Al terminar el clip");
         for (f, name) in names { ui.selectable_value(&mut c.fade_out, f, name); }
-        let (a, b) = (c.fade_in, c.fade_out);
-        ui.separator();
-        if ui.button("Aplicar a todos").clicked() {
-            for c in &mut self.project.clips { (c.fade_in, c.fade_out) = (a, b); }
-        }
     }
 
     fn right_panel(&mut self, ui: &mut egui::Ui) {
@@ -507,6 +637,14 @@ impl App {
         ui.separator();
         let tab = self.right;
         let Some(c) = self.project.clips.get_mut(self.selected) else { ui.label("Sin clip"); return };
+        ui.label(egui::RichText::new(c.name()).strong().color(ACCENT));
+        ui.label(format!("Duracion: {:.1} s", c.duration()));
+        if ui.button("Restablecer clip").clicked() {
+            let mut fresh = Clip::new(c.source.clone(), c.length, c.has_audio);
+            (fresh.start, fresh.end) = (c.start, c.end);
+            *c = fresh;
+        }
+        ui.separator();
         match tab {
             RightTab::Video => {
                 ui.add(egui::Slider::new(&mut c.zoom, 100..=300).text("zoom %"));
@@ -546,12 +684,7 @@ impl App {
         ui.horizontal(|ui| {
             if ui.button("Cortar (S)").clicked() { self.split(); }
             if ui.button("Borrar").clicked() { self.delete(); }
-            if ui.button("Duplicar").clicked() {
-                if let Some(c) = self.project.clips.get(self.selected).cloned() {
-                    self.project.clips.insert(self.selected + 1, c);
-                    self.select(self.selected + 1);
-                }
-            }
+            if ui.button("Duplicar").clicked() { self.duplicate(); }
             if ui.button("Congelar cuadro").clicked() {
                 if let Some((i, offset)) = self.project.locate(self.time) {
                     let c = self.project.clips[i].clone();
@@ -560,6 +693,10 @@ impl App {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Ajustar").clicked() {
+                    let width = (ctx.screen_rect().width() - 60.0).max(200.0);
+                    self.zoom = (width / self.project.total().max(1.0) as f32).clamp(8.0, 150.0);
+                }
                 ui.add(egui::Slider::new(&mut self.zoom, 8.0..=150.0).show_value(false).text("Zoom"));
             });
         });
@@ -612,6 +749,10 @@ impl App {
                 let border = if i == self.selected { egui::Stroke::new(2.5, ACCENT) }
                     else { egui::Stroke::new(1.0, egui::Color32::GRAY) };
                 p.rect_stroke(r, 4.0, border);
+                if i > 0 && !c.transition.is_empty() {
+                    p.circle_filled(r.left_center(), 8.0, ACCENT);
+                    p.text(r.left_center(), egui::Align2::CENTER_CENTER, "T", font.clone(), egui::Color32::WHITE);
+                }
                 if i == self.selected {
                     for x in [r.left() + 3.0, r.right() - 3.0] {
                         p.line_segment([egui::pos2(x, r.top() + 14.0), egui::pos2(x, r.bottom() - 14.0)],
@@ -639,6 +780,8 @@ impl App {
                         let edge = (r.width() / 4.0).min(9.0);
                         if pos.x - r.left() < edge { self.selected = i; return Drag::Left(i); }
                         if r.right() - pos.x < edge { self.selected = i; return Drag::Right(i); }
+                        self.selected = i;
+                        return Drag::Move(i);
                     }
                     Drag::Seek
                 });
@@ -660,7 +803,22 @@ impl App {
                         }
                         if self.player.is_some() { self.stop(); }
                     }
-                    None => {}
+                    Some(Drag::Move(_)) | None => {}
+                }
+            }
+            // Mover un clip: la linea blanca marca donde va a quedar
+            if let Some(Drag::Move(from)) = self.drag {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    let to = rects.iter().filter(|r| r.center().x < pos.x).count();
+                    let x = rects.get(to).map_or_else(|| x_of(self.project.total()), |r| r.left());
+                    p.line_segment([egui::pos2(x, area.top() + 16.0), egui::pos2(x, area.top() + 82.0)],
+                        egui::Stroke::new(4.0, egui::Color32::WHITE));
+                    if response.drag_stopped() && from < self.project.clips.len() {
+                        let clip = self.project.clips.remove(from);
+                        let to = if to > from { to - 1 } else { to }.min(self.project.clips.len());
+                        self.project.clips.insert(to, clip);
+                        self.select(to);
+                    }
                 }
             }
             if response.drag_stopped() { self.drag = None; }
@@ -681,7 +839,8 @@ impl App {
     fn player_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let size = ui.available_size();
         let max = egui::vec2(size.x, (size.y - 34.0).max(60.0));
-        let ratio = PREVIEW_W as f32 / PREVIEW_H as f32;
+        let (pw, ph) = self.project.aspect.preview();
+        let ratio = pw as f32 / ph as f32;
         let w = max.x.min(max.y * ratio);
         let (area, _) = ui.allocate_exact_size(max, egui::Sense::hover());
         let screen = egui::Rect::from_center_size(area.center(), egui::vec2(w, w / ratio));
@@ -691,10 +850,65 @@ impl App {
             ui.painter().image(t.id(), screen, uv, egui::Color32::WHITE);
         }
         ui.horizontal(|ui| {
+            let total = self.project.total();
+            let mut jump = None;
+            if ui.button("|<").clicked() { jump = Some(0.0); }
+            if ui.button("-1s").clicked() { jump = Some(self.time - 1.0); }
+            if ui.button("+1s").clicked() { jump = Some(self.time + 1.0); }
+            if ui.button(">|").clicked() { jump = Some(total); }
+            if let Some(t) = jump {
+                self.stop();
+                self.time = t.clamp(0.0, total);
+                if let Some((i, _)) = self.project.locate(self.time) { self.selected = i; }
+            }
             if ui.button(if self.player.is_some() { "Pausa" } else { "Reproducir" }).clicked() { self.toggle_play(ctx); }
             let fmt = |t: f64| format!("{:02}:{:04.1}", (t / 60.0) as u32, t % 60.0);
             ui.label(format!("{} / {}", fmt(self.time), fmt(self.project.total())));
         });
+    }
+
+    fn export_window(&mut self, ctx: &egui::Context) {
+        let Some(v) = &self.exporting else { return };
+        let mut close = false;
+        egui::Window::new("Exportando video").collapsible(false).resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.set_width(340.0);
+                if let Some(t) = &v.thumb {
+                    ui.add(egui::Image::new((t.id(), egui::vec2(340.0, 191.0))));
+                }
+                let time = ui.input(|i| i.time);
+                let (area, _) = ui.allocate_exact_size(egui::vec2(340.0, 130.0), egui::Sense::hover());
+                if v.gif.is_empty() {
+                    // Animacion propia si no hay un export.gif
+                    for i in 0..5 {
+                        let jump = ((time * 5.0 + i as f64 * 0.8).sin() * 18.0) as f32;
+                        let at = egui::pos2(area.left() + 40.0 + i as f32 * 65.0, area.center().y + 20.0 + jump);
+                        note(&ui.painter().clone(), at, ACCENT);
+                    }
+                } else {
+                    let t = &v.gif[(time * 10.0) as usize % v.gif.len()];
+                    let square = egui::Rect::from_center_size(area.center(), egui::vec2(130.0, 130.0));
+                    ui.put(square, egui::Image::new((t.id(), square.size())));
+                }
+                match &v.message {
+                    Some(m) => {
+                        ui.label(m);
+                        close = ui.button("Cerrar").clicked();
+                    }
+                    None => {
+                        let progress = v.done as f32 / (v.total + 1) as f32;
+                        ui.add(egui::ProgressBar::new(progress).show_percentage());
+                        ui.label(if v.done < v.total {
+                            format!("Procesando clip {} de {}", v.done + 1, v.total)
+                        } else {
+                            "Uniendo clips...".into()
+                        });
+                    }
+                }
+            });
+        if close { self.exporting = None; }
+        ctx.request_repaint_after(Duration::from_millis(100));
     }
 
     fn welcome_screen(&mut self, ctx: &egui::Context) {
@@ -735,8 +949,16 @@ impl App {
             let button = egui::Button::new(egui::RichText::new("Start editing").size(22.0).color(white))
                 .fill(deep).rounding(24.0);
             let area = egui::Rect::from_center_size(
-                egui::pos2(r.center().x, r.bottom() - 60.0), egui::vec2(230.0, 48.0));
+                egui::pos2(r.center().x, r.bottom() - 66.0), egui::vec2(230.0, 48.0));
             if ui.put(area, button).clicked() { self.welcome = false; }
+            let import = egui::Button::new(egui::RichText::new("Import a video").color(deep))
+                .fill(white).rounding(16.0);
+            let area = egui::Rect::from_center_size(
+                egui::pos2(r.center().x, r.bottom() - 20.0), egui::vec2(170.0, 28.0));
+            if ui.put(area, import).clicked() {
+                self.welcome = false;
+                self.import(ctx);
+            }
         });
     }
 }
@@ -753,7 +975,11 @@ impl eframe::App for App {
         self.shortcuts(ctx);
         self.follow_player(ctx);
 
-        egui::TopBottomPanel::top("top").show(ctx, |ui| self.top_bar(ui, ctx));
+        egui::TopBottomPanel::top("top").show(ctx, |ui| {
+            self.menus(ui, ctx);
+            ui.separator();
+            self.top_bar(ui, ctx);
+        });
         egui::TopBottomPanel::bottom("timeline").exact_height(178.0).show(ctx, |ui| {
             self.toolbar(ui, ctx);
             self.timeline(ui);
@@ -762,6 +988,10 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 if self.busy { ui.spinner(); }
                 ui.label(&self.status);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(format!("{} clips  |  {:.1} s  |  {}p",
+                        self.project.clips.len(), self.project.total(), self.height));
+                });
             });
         });
         egui::SidePanel::left("tools").exact_width(230.0).show(ctx, |ui| self.left_panel(ui, ctx));
@@ -772,6 +1002,7 @@ impl eframe::App for App {
         if !ctx.input(|i| i.pointer.any_down()) && !ctx.wants_keyboard_input() {
             self.history.commit(&self.project);
         }
+        self.export_window(ctx);
         self.refresh_images(ctx);
     }
 
