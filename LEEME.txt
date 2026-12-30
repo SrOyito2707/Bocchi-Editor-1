@@ -1,0 +1,16 @@
+Bocchi - editor de video liviano
+
+OBTENER EL PROGRAMA (Windows, gratis con GitHub)
+1. Crea un repositorio nuevo y sube el CONTENIDO de esta carpeta.
+2. Comprueba que exista .github/workflows/build.yml (si no, crealo a mano con ese nombre).
+3. Pestana Actions > build. Espera el check verde (varios minutos).
+4. Descarga "Bocchi-windows", descomprime y abre bocchi.exe.
+Si sale una X roja, copia el error y pasaselo a Claude.
+
+ICONO
+Pon tu imagen (cuadrada) con el nombre icon.png junto a bocchi.exe.
+Cambia el icono de la ventana y la barra de tareas, no el del archivo .exe.
+
+USO
++ Agregar (o arrastrar archivos) > editar a la derecha > Exportar.
+En PC lenta, exporta en 360p o 480p.
