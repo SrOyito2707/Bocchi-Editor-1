@@ -1,7 +1,7 @@
 //! Motor de edicion: todo el trabajo pesado lo hace FFmpeg, un proceso a la vez.
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 pub const PREVIEW_W: usize = 426;
 pub const PREVIEW_H: usize = 240;
@@ -36,7 +36,13 @@ impl Filter {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Source { Video(PathBuf), Image(PathBuf), Color }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Fade { None, Black, White }
+
+/// Duracion de cada fundido, en segundos.
+const FADE: f64 = 0.5;
+
+#[derive(Clone, PartialEq, Debug)]
 pub struct Clip {
     pub source: Source,
     pub start: f64,
@@ -44,6 +50,15 @@ pub struct Clip {
     pub length: f64,
     pub has_audio: bool,
     pub mute: bool,
+    pub volume: u32, // %
+    pub speed: f64,
+    pub zoom: u32, // %
+    pub brightness: i32,
+    pub contrast: i32,
+    pub saturation: i32,
+    pub hue: i32,
+    pub fade_in: Fade,
+    pub fade_out: Fade,
     pub rotation: u32, // 0, 90, 180, 270
     pub flip_h: bool,
     pub flip_v: bool,
@@ -56,16 +71,34 @@ pub struct Clip {
 impl Clip {
     pub fn new(source: Source, length: f64, has_audio: bool) -> Clip {
         let end = if matches!(source, Source::Video(_)) { length } else { 3.0 };
-        Clip { source, start: 0.0, end, length, has_audio, mute: false, rotation: 0,
-            flip_h: false, flip_v: false, filter: Filter::None, text: String::new(),
-            text_size: 8, text_pos: 2 }
+        Clip { source, start: 0.0, end, length, has_audio, mute: false, volume: 100, speed: 1.0,
+            zoom: 100, brightness: 0, contrast: 0, saturation: 0, hue: 0, fade_in: Fade::None,
+            fade_out: Fade::None, rotation: 0, flip_h: false, flip_v: false, filter: Filter::None,
+            text: String::new(), text_size: 8, text_pos: 2 }
     }
-    pub fn duration(&self) -> f64 { (self.end - self.start).max(0.1) }
+    /// Duracion en la linea de tiempo (ya con la velocidad aplicada).
+    pub fn duration(&self) -> f64 { (self.end - self.start).max(0.1) / self.speed }
+    /// Segundo del archivo original que corresponde a `offset` dentro del clip.
+    pub fn source_time(&self, offset: f64) -> f64 {
+        (self.start + offset * self.speed).min(self.end - 0.05).max(0.0)
+    }
     pub fn name(&self) -> String {
         match &self.source {
             Source::Video(p) | Source::Image(p) =>
                 p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
             Source::Color => "Fondo negro".into(),
+        }
+    }
+    /// Recorta un borde; `delta` son segundos de la linea de tiempo.
+    pub fn trim(&mut self, left: bool, delta: f64) {
+        let d = delta * self.speed;
+        if !matches!(self.source, Source::Video(_)) {
+            let d = if left { -d } else { d };
+            self.end = (self.end + d).clamp(0.2, self.length);
+        } else if left {
+            self.start = (self.start + d).min(self.end - 0.2).max(0.0);
+        } else {
+            self.end = (self.end + d).min(self.length).max(self.start + 0.2);
         }
     }
     /// Corta el clip en dos en el segundo `at` (tiempo del archivo original).
@@ -74,7 +107,58 @@ impl Clip {
         let (mut a, mut b) = (self.clone(), self.clone());
         a.end = at;
         b.start = at;
+        a.fade_out = Fade::None;
+        b.fade_in = Fade::None;
         Some((a, b))
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Music { pub path: PathBuf, pub volume: u32 }
+
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Project { pub clips: Vec<Clip>, pub music: Option<Music> }
+
+impl Project {
+    pub fn total(&self) -> f64 { self.clips.iter().map(|c| c.duration()).sum() }
+    pub fn start_of(&self, index: usize) -> f64 { self.clips.iter().take(index).map(|c| c.duration()).sum() }
+    /// Clip y posicion dentro de el para un segundo de la linea de tiempo.
+    pub fn locate(&self, time: f64) -> Option<(usize, f64)> {
+        let mut t = time.max(0.0);
+        for (i, c) in self.clips.iter().enumerate() {
+            if t < c.duration() { return Some((i, t)); }
+            t -= c.duration();
+        }
+        self.clips.last().map(|c| (self.clips.len() - 1, (c.duration() - 0.05).max(0.0)))
+    }
+}
+
+/// Deshacer y rehacer guardando copias del proyecto (solo datos, no video).
+#[derive(Default)]
+pub struct History { undo: Vec<Project>, redo: Vec<Project>, last: Project }
+
+impl History {
+    pub fn commit(&mut self, now: &Project) {
+        if *now == self.last { return; }
+        self.undo.push(std::mem::replace(&mut self.last, now.clone()));
+        if self.undo.len() > 50 { self.undo.remove(0); }
+        self.redo.clear();
+    }
+    pub fn can_undo(&self) -> bool { !self.undo.is_empty() }
+    pub fn can_redo(&self) -> bool { !self.redo.is_empty() }
+    pub fn undo(&mut self, now: &mut Project) {
+        self.commit(now);
+        if let Some(p) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.last, p));
+            *now = self.last.clone();
+        }
+    }
+    pub fn redo(&mut self, now: &mut Project) {
+        self.commit(now);
+        if let Some(p) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.last, p));
+            *now = self.last.clone();
+        }
     }
 }
 
@@ -130,9 +214,15 @@ pub fn video_filter(c: &Clip, w: usize, h: usize, work: &Path) -> Result<String,
     }
     if c.flip_h { f.push("hflip".into()); }
     if c.flip_v { f.push("vflip".into()); }
+    if c.zoom > 100 { f.push(format!("crop=iw*100/{0}:ih*100/{0}", c.zoom)); }
     f.push(format!("scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2"));
     f.push(format!("pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"));
     if let Some(x) = c.filter.chain() { f.push(x.into()); }
+    if c.brightness != 0 || c.contrast != 0 || c.saturation != 0 {
+        f.push(format!("eq=brightness={:.3}:contrast={:.3}:saturation={:.3}",
+            c.brightness as f64 / 200.0, 1.0 + c.contrast as f64 / 100.0, 1.0 + c.saturation as f64 / 100.0));
+    }
+    if c.hue != 0 { f.push(format!("hue=h={}", c.hue)); }
     if !c.text.trim().is_empty() {
         let font = system_font().ok_or("No encontre una fuente para el texto")?;
         fs::copy(font, work.join("font.ttf")).map_err(|e| e.to_string())?;
@@ -163,41 +253,132 @@ fn run(mut cmd: Command) -> Result<Vec<u8>, String> {
     Err(last.join("\n"))
 }
 
-/// Un solo cuadro RGBA de PREVIEW_W x PREVIEW_H.
-pub fn preview(c: &Clip, at: f64, work: &Path) -> Result<Vec<u8>, String> {
+/// Filtro con velocidad y fundidos; `offset` es el punto del clip donde empieza.
+fn timed_filter(c: &Clip, w: usize, h: usize, work: &Path, offset: f64) -> Result<String, String> {
+    let mut f = format!("setpts=(PTS-STARTPTS)/{}+{offset:.3}/TB,{}", c.speed, video_filter(c, w, h, work)?);
+    let color = |x: Fade| if x == Fade::White { "white" } else { "black" };
+    if c.fade_in != Fade::None {
+        f.push_str(&format!(",fade=t=in:st=0:d={FADE}:color={}", color(c.fade_in)));
+    }
+    if c.fade_out != Fade::None {
+        let st = (c.duration() - FADE).max(0.0);
+        f.push_str(&format!(",fade=t=out:st={st:.3}:d={FADE}:color={}", color(c.fade_out)));
+    }
+    f.push_str(",setpts=PTS-STARTPTS");
+    Ok(f)
+}
+
+fn audio_filter(c: &Clip, offset: f64) -> String {
+    let mut f = Vec::new();
+    let mut s = c.speed;
+    while s < 0.5 { f.push("atempo=0.5".to_string()); s /= 0.5; }
+    while s > 2.0 { f.push("atempo=2.0".to_string()); s /= 2.0; }
+    f.push(format!("atempo={s:.3}"));
+    f.push(format!("volume={:.2}", c.volume as f64 / 100.0));
+    if c.fade_in != Fade::None && offset < 0.01 { f.push(format!("afade=t=in:st=0:d={FADE}")); }
+    if c.fade_out != Fade::None {
+        f.push(format!("afade=t=out:st={:.3}:d={FADE}", (c.duration() - offset - FADE).max(0.0)));
+    }
+    f.join(",")
+}
+
+/// Un solo cuadro RGBA de w x h.
+pub fn frame(c: &Clip, at: f64, w: usize, h: usize, work: &Path) -> Result<Vec<u8>, String> {
     fs::create_dir_all(work).map_err(|e| e.to_string())?;
-    let vf = video_filter(c, PREVIEW_W, PREVIEW_H, work)?;
+    let vf = video_filter(c, w, h, work)?;
     let mut cmd = tool("ffmpeg");
     cmd.current_dir(work).args(["-v", "error", "-threads", "1"]);
     input(&mut cmd, c, at);
     cmd.args(["-frames:v", "1", "-vf", &vf, "-pix_fmt", "rgba", "-f", "rawvideo", "-"]);
     let data = run(cmd)?;
-    if data.len() == PREVIEW_W * PREVIEW_H * 4 { Ok(data) } else { Err("Sin imagen en ese punto".into()) }
+    if data.len() == w * h * 4 { Ok(data) } else { Err("Sin imagen en ese punto".into()) }
 }
 
-/// Exporta clip por clip y luego los une sin recodificar: la RAM no crece con el proyecto.
-pub fn export(clips: &[Clip], out: &Path, height: usize, work: &Path,
-              progress: &dyn Fn(usize)) -> Result<(), String> {
-    if clips.is_empty() { return Err("Agrega al menos un clip".into()); }
-    if clips.iter().any(|c| matches!(&c.source, Source::Video(p) | Source::Image(p) if p == out)) {
-        return Err("No guardes encima de un archivo original".into());
+/// Comando que emite cuadros seguidos para ver el video dentro del programa.
+pub fn stream(c: &Clip, offset: f64, fps: u32, work: &Path) -> Result<Command, String> {
+    fs::create_dir_all(work).map_err(|e| e.to_string())?;
+    let vf = format!("{},fps={fps}", timed_filter(c, PREVIEW_W, PREVIEW_H, work, offset)?);
+    let mut cmd = tool("ffmpeg");
+    cmd.current_dir(work).args(["-v", "error", "-threads", "1"]);
+    input(&mut cmd, c, c.source_time(offset));
+    cmd.args(["-t", &format!("{:.3}", (c.duration() - offset).max(0.05)), "-an", "-vf", &vf,
+        "-pix_fmt", "rgba", "-f", "rawvideo", "-"]);
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    Ok(cmd)
+}
+
+/// Audio de un clip con ffplay, sin ventana.
+pub fn play_audio(c: &Clip, offset: f64) -> Option<Command> {
+    let Source::Video(p) = &c.source else { return None };
+    if !c.has_audio || c.mute { return None; }
+    let mut cmd = tool("ffplay");
+    cmd.args(["-v", "quiet", "-nodisp", "-autoexit", "-vn"])
+        .args(["-ss", &format!("{:.3}", c.source_time(offset))])
+        .args(["-t", &format!("{:.3}", c.end - c.source_time(offset))])
+        .args(["-af", &audio_filter(c, offset)]).arg(p)
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    Some(cmd)
+}
+
+pub fn play_music(m: &Music, from: f64, length: f64) -> Command {
+    let mut cmd = tool("ffplay");
+    cmd.args(["-v", "quiet", "-nodisp", "-autoexit", "-vn", "-ss", &format!("{from:.3}"),
+        "-t", &format!("{length:.3}"), "-af", &format!("volume={:.2}", m.volume as f64 / 100.0)])
+        .arg(&m.path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd
+}
+
+pub fn open_music(path: &Path) -> Result<Music, String> {
+    let out = tool("ffmpeg").args(["-hide_banner", "-i"]).arg(path).output()
+        .map_err(|e| format!("No encuentro FFmpeg: {e}"))?;
+    if !String::from_utf8_lossy(&out.stderr).contains("Audio:") {
+        return Err("Ese archivo no tiene audio".into());
     }
+    Ok(Music { path: path.into(), volume: 60 })
+}
+
+/// Guarda el cuadro actual como imagen y devuelve un clip quieto de 2 segundos.
+pub fn freeze(c: &Clip, at: f64, work: &Path) -> Result<Clip, String> {
+    let Source::Video(p) = &c.source else { return Err("Solo se puede congelar un video".into()) };
+    fs::create_dir_all(work).map_err(|e| e.to_string())?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos()).unwrap_or(0);
+    let png = work.join(format!("cuadro-{stamp}.png"));
+    let mut cmd = tool("ffmpeg");
+    cmd.args(["-v", "error", "-y", "-ss", &format!("{at:.3}"), "-i"]).arg(p)
+        .args(["-frames:v", "1"]).arg(&png);
+    run(cmd)?;
+    let mut still = c.clone();
+    still.source = Source::Image(png);
+    (still.start, still.end, still.length, still.speed, still.has_audio) = (0.0, 2.0, 60.0, 1.0, false);
+    (still.fade_in, still.fade_out) = (Fade::None, Fade::None);
+    Ok(still)
+}
+
+/// Exporta clip por clip y luego los une sin recodificar el video: la RAM no crece.
+pub fn export(project: &Project, out: &Path, height: usize, work: &Path,
+              progress: &dyn Fn(usize)) -> Result<(), String> {
+    let clips = &project.clips;
+    if clips.is_empty() { return Err("Agrega al menos un clip".into()); }
+    let overwrites = clips.iter().any(|c| matches!(&c.source, Source::Video(p) | Source::Image(p) if p == out))
+        || project.music.as_ref().is_some_and(|m| m.path == out);
+    if overwrites { return Err("No guardes encima de un archivo original".into()); }
     let out = std::path::absolute(out).map_err(|e| e.to_string())?;
     fs::create_dir_all(work).map_err(|e| e.to_string())?;
     let width = (height * 16 / 9 + 1) / 2 * 2;
     let mut list = String::new();
     for (i, c) in clips.iter().enumerate() {
         progress(i);
-        let vf = video_filter(c, width, height, work)?;
+        let vf = timed_filter(c, width, height, work, 0.0)?;
         let name = format!("part{i:04}.mp4");
         let mut cmd = tool("ffmpeg");
         cmd.current_dir(work).args(["-v", "error", "-y"]);
         input(&mut cmd, c, c.start);
         let real_audio = c.has_audio && !c.mute;
         if !real_audio { cmd.args(["-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo"]); }
+        let af = if real_audio { format!("{},apad", audio_filter(c, 0.0)) } else { "apad".into() };
         cmd.args(["-map", "0:v:0", "-map", if real_audio { "0:a:0" } else { "1:a:0" }]);
-        cmd.args(["-t", &format!("{:.3}", c.duration()), "-vf", &vf, "-r", "30",
-            "-af", "apad", "-shortest",
+        cmd.args(["-t", &format!("{:.3}", c.duration()), "-vf", &vf, "-r", "30", "-af", &af, "-shortest",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-threads", "2",
             "-c:a", "aac", "-ar", "44100", "-ac", "2", "-video_track_timescale", "30000", &name]);
         run(cmd)?;
@@ -206,7 +387,17 @@ pub fn export(clips: &[Clip], out: &Path, height: usize, work: &Path,
     progress(clips.len());
     fs::write(work.join("list.txt"), list).map_err(|e| e.to_string())?;
     let mut cmd = tool("ffmpeg");
-    cmd.current_dir(work).args(["-v", "error", "-y", "-f", "concat", "-i", "list.txt", "-c", "copy"]).arg(out);
+    cmd.current_dir(work).args(["-v", "error", "-y", "-f", "concat", "-i", "list.txt"]);
+    if let Some(m) = &project.music {
+        let mix = format!("[1:a]volume={:.2}[m];[0:a][m]amix=inputs=2:duration=first:normalize=0[a]",
+            m.volume as f64 / 100.0);
+        let music = std::path::absolute(&m.path).map_err(|e| e.to_string())?;
+        cmd.arg("-i").arg(music).args(["-filter_complex", &mix, "-map", "0:v", "-map", "[a]",
+            "-c:v", "copy", "-c:a", "aac"]);
+    } else {
+        cmd.args(["-c", "copy"]);
+    }
+    cmd.arg(out);
     run(cmd)?;
     for i in 0..clips.len() { let _ = fs::remove_file(work.join(format!("part{i:04}.mp4"))); }
     Ok(())
@@ -228,6 +419,27 @@ mod tests {
         let (a, b) = c.split(4.0).unwrap();
         assert_eq!((a.end, b.start, b.end), (4.0, 4.0, 10.0));
         assert!(c.split(0.0).is_none() && c.split(10.0).is_none());
+    }
+
+    #[test]
+    fn timeline_and_history() {
+        let mut c = Clip::new(Source::Video("a.mp4".into()), 10.0, true);
+        c.speed = 2.0;
+        let mut p = Project::default();
+        let mut h = History::default();
+        p.clips = vec![c.clone(), c];
+        h.commit(&p);
+        assert_eq!(p.total(), 10.0);
+        assert_eq!(p.locate(6.0), Some((1, 1.0)));
+        p.clips[0].trim(true, 1.0);
+        assert_eq!(p.clips[0].start, 2.0);
+        h.undo(&mut p);
+        assert_eq!(p.clips[0].start, 0.0);
+        h.redo(&mut p);
+        assert_eq!(p.clips[0].start, 2.0);
+        h.undo(&mut p);
+        h.undo(&mut p);
+        assert!(p.clips.is_empty() && !h.can_undo() && h.can_redo());
     }
 
     #[test]
@@ -258,13 +470,33 @@ mod tests {
         for (i, f) in Filter::ALL.iter().enumerate() {
             all[0].filter = *f;
             all[0].rotation = (i as u32 % 4) * 90;
-            preview(&all[0], 1.0, &d).unwrap_or_else(|e| panic!("{f:?}: {e}"));
+            frame(&all[0], 1.0, PREVIEW_W, PREVIEW_H, &d).unwrap_or_else(|e| panic!("{f:?}: {e}"));
         }
-        for c in &all { preview(c, c.start, &d).unwrap(); }
+        for c in &all { frame(c, c.start, 80, 46, &d).unwrap(); }
+        all[0].speed = 0.25;
+        all[1].speed = 2.0;
+        all[1].zoom = 150;
+        (all[1].brightness, all[1].contrast, all[1].saturation, all[1].hue) = (20, -20, 30, 90);
+        (all[2].fade_in, all[2].fade_out) = (Fade::Black, Fade::White);
+        for c in &all {
+            let data = run_stream(c, 0.3, &d);
+            assert!(data >= PREVIEW_W * PREVIEW_H * 4 && data % (PREVIEW_W * PREVIEW_H * 4) == 0);
+        }
+        let still = freeze(&all[1], all[1].start + 0.5, &d).unwrap();
+        all.push(still);
+        let music = d.join("musica.wav");
+        let mut c = tool("ffmpeg");
+        c.args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=200:d=3"]).arg(&music);
+        run(c).unwrap();
+        let project = Project { clips: all, music: Some(open_music(&music).unwrap()) };
         let out = d.join("salida final.mp4");
-        export(&all, &out, 480, &d, &|_| {}).unwrap();
+        export(&project, &out, 480, &d, &|_| {}).unwrap();
         let len = open(&out).unwrap().length;
-        assert!((len - 12.0).abs() < 0.5, "duracion {len}");
-        assert!(export(&all, &v, 480, &d, &|_| {}).is_err());
+        assert!((len - project.total()).abs() < 0.6, "duracion {len} vs {}", project.total());
+        assert!(export(&project, &v, 480, &d, &|_| {}).is_err());
+    }
+
+    fn run_stream(c: &Clip, offset: f64, d: &Path) -> usize {
+        run(stream(c, offset, 12, d).unwrap()).unwrap().len()
     }
 }
