@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 pub const PREVIEW_W: usize = 426;
 pub const PREVIEW_H: usize = 240;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Filter { None, Gray, Sepia, Invert, Bright, Dark, Contrast, Blur, Warm, Cool, Vintage, Vivid,
     Vignette, Sharpen, Grain, Pixel, Sketch, Negative, Cross, Cinema,
     Sunset, Mint, Pink, TealOrange, Faded, Night, Noir, Vhs, Dream, Golden, Poster, Mirror,
@@ -88,7 +88,7 @@ impl Filter {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub enum Aspect { #[default] Wide, Tall, Square }
 
 impl Aspect {
@@ -104,10 +104,10 @@ impl Aspect {
     }
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Source { Video(PathBuf), Image(PathBuf), Color }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Fade { None, Black, White }
 
 /// Transicion desde el clip anterior (nombre del filtro xfade de FFmpeg).
@@ -122,6 +122,11 @@ pub const TRANSITIONS: [(&str, &str); 30] = [("", "Ninguna"), ("fade", "Disolver
     ("rectcrop", "Rectangulo"), ("distance", "Distorsion"), ("diagtl", "Diagonal"),
     ("hlslice", "Persianas horiz."), ("vuslice", "Persianas vert."), ("squeezeh", "Aplastar horiz."),
     ("squeezev", "Aplastar vert.")];
+pub type TransitionId = &'static str; // alias: asi serde no exige un prestamo eterno
+fn transition_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<&'static str, D::Error> {
+    let id = <String as serde::Deserialize>::deserialize(d)?;
+    Ok(TRANSITIONS.iter().find(|t| t.0 == id).map_or("", |t| t.0))
+}
 /// Simbolos presentes en las fuentes comunes, con su color.
 pub const STICKERS: [(&str, &str, &str); 6] = [("♥", "Corazon", "red"), ("♫", "Musica", "deeppink"),
     ("☺", "Carita", "yellow"), ("☼", "Sol", "orange"), ("♦", "Diamante", "cyan"), ("▲", "Triangulo", "lime")];
@@ -132,7 +137,7 @@ pub const TEXT_COLORS: [(&str, &str); 4] =
 /// Duracion de cada fundido, en segundos.
 const FADE: f64 = 0.5;
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Clip {
     pub source: Source,
     pub start: f64,
@@ -155,7 +160,8 @@ pub struct Clip {
     pub blur: i32,
     pub fade: i32,
     pub strength: u32, // intensidad del filtro, %
-    pub transition: &'static str,
+    #[serde(deserialize_with = "transition_id")]
+    pub transition: TransitionId,
     pub fade_in: Fade,
     pub fade_out: Fade,
     pub rotation: u32, // 0, 90, 180, 270
@@ -220,10 +226,10 @@ impl Clip {
     }
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Music { pub path: PathBuf, pub volume: u32 }
 
-#[derive(Clone, PartialEq, Debug, Default)]
+#[derive(Clone, PartialEq, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Project { pub clips: Vec<Clip>, pub music: Option<Music>, pub aspect: Aspect }
 
 impl Project {
@@ -252,7 +258,7 @@ pub fn spread(old: &Clip, new: &Clip, target: &mut Clip) {
 }
 
 /// Deshacer y rehacer guardando copias del proyecto (solo datos, no video).
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct History { undo: Vec<Project>, redo: Vec<Project>, last: Project }
 
 impl History {
@@ -730,4 +736,13 @@ mod tests {
     fn run_stream(c: &Clip, offset: f64, d: &Path) -> usize {
         run(stream(None, c, offset, 12, (PREVIEW_W, PREVIEW_H), d).unwrap()).unwrap().len()
     }
+}
+
+#[test]
+fn borrador_ida_y_vuelta() {
+    let mut p = Project::default();
+    p.clips.push(Clip::new(Source::Color, 3.0, false));
+    p.clips[0].transition = "fade";
+    let data = serde_json::to_vec(&p).unwrap();
+    assert!(serde_json::from_slice::<Project>(&data).unwrap() == p);
 }
