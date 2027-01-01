@@ -11,16 +11,18 @@ pub enum Filter { None, Gray, Sepia, Invert, Bright, Dark, Contrast, Blur, Warm,
     Vignette, Sharpen, Grain, Pixel, Sketch, Negative, Cross, Cinema,
     Sunset, Mint, Pink, TealOrange, Faded, Night, Noir, Vhs, Dream, Golden, Poster, Mirror,
     Glitch, Shake, Flash, Rainbow, Echo, OldTv,
-    Polaroid, Super8, Seventies, Eighties, Nineties, GameBoy, Disposable, Silver, Daguerreotype, SilentFilm, Kodak, Fuji, Blockbuster, Thriller, Western, Matrix, Forest, Ocean, Autumn, Dawn, SoftSkin, Cream, Porcelain, Peach, XRay, Duotone, Vaporwave, Cyberpunk, Comic }
+    Polaroid, Super8, Seventies, Eighties, Nineties, GameBoy, Disposable, Silver, Daguerreotype, SilentFilm, Kodak, Fuji, Blockbuster, Thriller, Western, Matrix, Forest, Ocean, Autumn, Dawn, SoftSkin, Cream, Porcelain, Peach, XRay, Duotone, Vaporwave, Cyberpunk, Comic,
+    Lomo, Bleach, Chrome, Moody, Pastel, Neon, Ice, Fire, Emerald, Violet, HighKey, Infrared, Negate70, Manga, Strobe, Spin, Heartbeat, BlurPulse, Static, Split, Flicker, Disco }
 
 impl Filter {
-    pub const ALL: [Filter; 67] = [Filter::None, Filter::Gray, Filter::Sepia, Filter::Invert,
+    pub const ALL: [Filter; 89] = [Filter::None, Filter::Gray, Filter::Sepia, Filter::Invert,
         Filter::Bright, Filter::Dark, Filter::Contrast, Filter::Blur, Filter::Warm, Filter::Cool,
         Filter::Vintage, Filter::Vivid, Filter::Vignette, Filter::Sharpen, Filter::Grain, Filter::Pixel,
         Filter::Sketch, Filter::Negative, Filter::Cross, Filter::Cinema,
         Filter::Sunset, Filter::Mint, Filter::Pink, Filter::TealOrange, Filter::Faded, Filter::Night, Filter::Noir, Filter::Vhs, Filter::Dream, Filter::Golden, Filter::Poster, Filter::Mirror,
         Filter::Glitch, Filter::Shake, Filter::Flash, Filter::Rainbow, Filter::Echo, Filter::OldTv,
-        Filter::Polaroid, Filter::Super8, Filter::Seventies, Filter::Eighties, Filter::Nineties, Filter::GameBoy, Filter::Disposable, Filter::Silver, Filter::Daguerreotype, Filter::SilentFilm, Filter::Kodak, Filter::Fuji, Filter::Blockbuster, Filter::Thriller, Filter::Western, Filter::Matrix, Filter::Forest, Filter::Ocean, Filter::Autumn, Filter::Dawn, Filter::SoftSkin, Filter::Cream, Filter::Porcelain, Filter::Peach, Filter::XRay, Filter::Duotone, Filter::Vaporwave, Filter::Cyberpunk, Filter::Comic];
+        Filter::Polaroid, Filter::Super8, Filter::Seventies, Filter::Eighties, Filter::Nineties, Filter::GameBoy, Filter::Disposable, Filter::Silver, Filter::Daguerreotype, Filter::SilentFilm, Filter::Kodak, Filter::Fuji, Filter::Blockbuster, Filter::Thriller, Filter::Western, Filter::Matrix, Filter::Forest, Filter::Ocean, Filter::Autumn, Filter::Dawn, Filter::SoftSkin, Filter::Cream, Filter::Porcelain, Filter::Peach, Filter::XRay, Filter::Duotone, Filter::Vaporwave, Filter::Cyberpunk, Filter::Comic,
+        Filter::Lomo, Filter::Bleach, Filter::Chrome, Filter::Moody, Filter::Pastel, Filter::Neon, Filter::Ice, Filter::Fire, Filter::Emerald, Filter::Violet, Filter::HighKey, Filter::Infrared, Filter::Negate70, Filter::Manga, Filter::Strobe, Filter::Spin, Filter::Heartbeat, Filter::BlurPulse, Filter::Static, Filter::Split, Filter::Flicker, Filter::Disco];
     pub fn name(self) -> &'static str {
         match self {
             Filter::None => "Ninguno", Filter::Gray => "Blanco y negro", Filter::Sepia => "Sepia",
@@ -73,43 +75,89 @@ impl Filter {
             Filter::Vaporwave => "Vaporwave",
             Filter::Cyberpunk => "Cyberpunk",
             Filter::Comic => "Comic",
+            Filter::Lomo => "Lomografia",
+            Filter::Bleach => "Blanqueado",
+            Filter::Chrome => "Cromo",
+            Filter::Moody => "Oscuro dramatico",
+            Filter::Pastel => "Pastel",
+            Filter::Neon => "Neon",
+            Filter::Ice => "Hielo",
+            Filter::Fire => "Fuego",
+            Filter::Emerald => "Esmeralda",
+            Filter::Violet => "Violeta",
+            Filter::HighKey => "Luminoso",
+            Filter::Infrared => "Infrarrojo",
+            Filter::Negate70 => "Solarizado",
+            Filter::Manga => "Manga",
+            Filter::Strobe => "Estroboscopio",
+            Filter::Spin => "Balanceo",
+            Filter::Heartbeat => "Latido",
+            Filter::BlurPulse => "Pulso borroso",
+            Filter::Static => "Interferencia",
+            Filter::Split => "Doble color",
+            Filter::Flicker => "Parpadeo antiguo",
+            Filter::Disco => "Disco",
+
 
         }
     }
     fn chain(self) -> Option<&'static str> {
         Some(match self {
             Filter::None => return None,
-            Filter::Polaroid => "curves=preset=lighter,colorbalance=rs=.08:bh=-.12,eq=saturation=0.85",
-            Filter::Super8 => "curves=preset=vintage,noise=alls=18:allf=t,vignette=PI/4",
-            Filter::Seventies => "colorbalance=rs=.2:gm=.08:bm=-.2,eq=saturation=1.15:contrast=0.92",
-            Filter::Eighties => "colorbalance=rs=.2:bs=.2:gm=-.1,eq=saturation=1.4:contrast=1.1",
-            Filter::Nineties => "eq=saturation=0.8:gamma=1.1,colorbalance=gm=.07,noise=alls=8:allf=t",
+            Filter::Lomo => "eq=saturation=1.6:contrast=1.35,vignette=PI/3",
+            Filter::Bleach => "eq=saturation=0.3:contrast=1.6",
+            Filter::Chrome => "eq=saturation=1.5:contrast=1.3:brightness=0.03",
+            Filter::Moody => "eq=contrast=1.4:brightness=-0.12:saturation=0.7",
+            Filter::Pastel => "eq=contrast=0.75:brightness=0.12:saturation=0.8",
+            Filter::Neon => "eq=saturation=2.6:contrast=1.35",
+            Filter::Ice => "colorbalance=bs=.45:bm=.35:bh=.2:rm=-.25,eq=brightness=0.05",
+            Filter::Fire => "colorbalance=rs=.45:rm=.4:bm=-.35,eq=contrast=1.25",
+            Filter::Emerald => "colorbalance=gs=.35:gm=.3:rm=-.2",
+            Filter::Violet => "colorbalance=rm=.25:bm=.4:gm=-.25",
+            Filter::HighKey => "eq=gamma=1.6:contrast=1.1",
+            Filter::Infrared => "colorchannelmixer=rr=0:rg=1:rb=0:gr=1:gg=0:gb=0,eq=saturation=1.4",
+            Filter::Negate70 => "curves=all='0/0 0.5/1 1/0'",
+            Filter::Manga => "hue=s=0,eq=contrast=2:brightness=0.05",
+            Filter::Strobe => "negate=enable='lt(mod(t,0.6),0.12)'",
+            Filter::Spin => "rotate=0.06*sin(t*3):fillcolor=black",
+            Filter::Heartbeat => "vignette=angle='PI/4+PI/9*sin(t*7)':eval=frame",
+            Filter::BlurPulse => "gblur=sigma=9:enable='lt(mod(t,1),0.25)'",
+            Filter::Static => "noise=alls=60:allf=t",
+            Filter::Split => "rgbashift=rh=25:bh=-25",
+            Filter::Flicker => "eq=brightness='0.12*sin(t*31)':eval=frame",
+            Filter::Disco => "hue=H=2*PI*t*1.5:s=2",
+
+            Filter::Polaroid => "curves=preset=lighter,colorbalance=rs=0.14:bh=-0.22,eq=saturation=0.76",
+            Filter::Super8 => "curves=preset=vintage,eq=contrast=1.15:saturation=1.25,noise=alls=18:allf=t,vignette=PI/4",
+            Filter::Seventies => "colorbalance=rs=0.36:gm=0.14:bm=-0.36,eq=saturation=1.24:contrast=0.87",
+            Filter::Eighties => "colorbalance=rs=0.36:bs=0.36:gm=-0.18,eq=saturation=1.64:contrast=1.16",
+            Filter::Nineties => "eq=saturation=0.68:gamma=1.1,colorbalance=gm=0.13,noise=alls=8:allf=t",
             Filter::GameBoy => "format=gray,format=rgb24,colorchannelmixer=rr=.6:gg=.75:bb=.2",
-            Filter::Disposable => "eq=contrast=1.2:saturation=1.1,colorbalance=rh=.12:bs=.12,vignette=PI/4",
-            Filter::Silver => "hue=s=0,eq=contrast=1.15:brightness=0.05",
-            Filter::Daguerreotype => "hue=s=0,colorbalance=rm=.12:bm=-.1,eq=contrast=0.85,vignette=PI/3",
-            Filter::SilentFilm => "hue=s=0,eq=contrast=1.3:brightness='0.04*sin(t*23)':eval=frame,noise=alls=25:allf=t",
+            Filter::Disposable => "eq=contrast=1.32:saturation=1.16,colorbalance=rh=0.22:bs=0.22,vignette=PI/4",
+            Filter::Silver => "hue=s=0,eq=contrast=1.24:brightness=0.07",
+            Filter::Daguerreotype => "hue=s=0,colorbalance=rm=0.22:bm=-0.18,eq=contrast=0.76,vignette=PI/3",
+            Filter::SilentFilm => "hue=s=0,eq=contrast=1.48:brightness='0.04*sin(t*23)':eval=frame,noise=alls=25:allf=t",
             Filter::Kodak => "curves=r='0/0.02 0.5/0.56 1/1':b='0/0.05 0.5/0.45 1/0.94'",
             Filter::Fuji => "curves=g='0/0 0.5/0.53 1/1':b='0/0.06 0.5/0.52 1/0.97'",
-            Filter::Blockbuster => "eq=contrast=1.25:saturation=1.1,colorbalance=bs=.2:rh=.15",
-            Filter::Thriller => "eq=saturation=0.55:contrast=1.2:brightness=-0.05,colorbalance=gs=.08:bm=.1",
-            Filter::Western => "eq=saturation=0.75:contrast=1.15,colorbalance=rm=.25:gm=.08:bm=-.2",
-            Filter::Matrix => "eq=saturation=0.5:contrast=1.2,colorbalance=gs=.2:gm=.25:bm=-.1",
-            Filter::Forest => "colorbalance=gm=.15:rm=-.08,eq=saturation=1.15",
-            Filter::Ocean => "colorbalance=bm=.2:gm=.08:rs=-.15,eq=saturation=1.2",
-            Filter::Autumn => "colorbalance=rm=.25:gm=-.02:bm=-.2,eq=saturation=1.2",
-            Filter::Dawn => "colorbalance=rs=.15:bs=.1:rh=.1:gh=.04,eq=brightness=0.04",
-            Filter::SoftSkin => "smartblur=lr=1.5:ls=0.8:lt=12,eq=brightness=0.03",
-            Filter::Cream => "curves=all='0/0.08 0.5/0.56 1/0.96',colorbalance=rm=.08:bm=-.08",
-            Filter::Porcelain => "eq=brightness=0.08:saturation=0.85,colorbalance=bh=.07",
-            Filter::Peach => "colorbalance=rm=.18:gm=.03:rh=.08,eq=brightness=0.03",
-            Filter::XRay => "hue=s=0,negate,colorbalance=bm=.25",
-            Filter::Duotone => "hue=s=0,colorbalance=rs=.3:bs=.4:rh=.4:gh=.2:bh=-.3",
-            Filter::Vaporwave => "hue=h=-35:s=1.5,colorbalance=rs=.2:bs=.3",
-            Filter::Cyberpunk => "eq=contrast=1.2:saturation=1.5,colorbalance=bs=.35:rh=.25:gm=-.12",
-            Filter::Comic => "eq=saturation=1.8:contrast=1.4,unsharp=7:7:2",
+            Filter::Blockbuster => "eq=contrast=1.40:saturation=1.16,colorbalance=bs=0.36:rh=0.27",
+            Filter::Thriller => "eq=saturation=0.28:contrast=1.32:brightness=-0.07,colorbalance=gs=0.14:bm=0.18",
+            Filter::Western => "eq=saturation=0.60:contrast=1.24,colorbalance=rm=0.45:gm=0.14:bm=-0.36",
+            Filter::Matrix => "eq=saturation=0.20:contrast=1.32,colorbalance=gs=0.36:gm=0.45:bm=-0.18",
+            Filter::Forest => "colorbalance=gm=0.27:rm=-0.14,eq=saturation=1.24",
+            Filter::Ocean => "colorbalance=bm=0.36:gm=0.14:rs=-0.27,eq=saturation=1.32",
+            Filter::Autumn => "colorbalance=rm=0.45:gm=-0.04:bm=-0.36,eq=saturation=1.32",
+            Filter::Dawn => "colorbalance=rs=0.27:bs=0.18:rh=0.18:gh=0.07,eq=brightness=0.06",
+            Filter::SoftSkin => "smartblur=lr=1.5:ls=0.8:lt=12,eq=brightness=0.04",
+            Filter::Cream => "curves=all='0/0.08 0.5/0.56 1/0.96',colorbalance=rm=0.14:bm=-0.14",
+            Filter::Porcelain => "eq=brightness=0.11:saturation=0.76,colorbalance=bh=0.13",
+            Filter::Peach => "colorbalance=rm=0.32:gm=0.05:rh=0.14,eq=brightness=0.04",
+            Filter::XRay => "hue=s=0,negate,colorbalance=bm=0.45",
+            Filter::Duotone => "hue=s=0,colorbalance=rs=0.54:bs=0.70:rh=0.70:gh=0.36:bh=-0.54",
+            Filter::Vaporwave => "hue=h=-35:s=1.5,colorbalance=rs=0.36:bs=0.54",
+            Filter::Cyberpunk => "eq=contrast=1.32:saturation=1.80,colorbalance=bs=0.63:rh=0.45:gm=-0.22",
+            Filter::Comic => "eq=saturation=2.28:contrast=1.64,unsharp=7:7:2",
 
-            Filter::Glitch => "rgbashift=rh=12:bh=-12:gv=4",
+            Filter::Glitch => "rgbashift=rh=0.70:bh=-0.70:gv=4",
             Filter::Shake => "crop=iw-16:ih-16:8+8*sin(n*2):8+8*cos(n*1.7),pad=iw+16:ih+16:8:8",
             Filter::Flash => "eq=brightness='0.3*lt(mod(t,0.5),0.1)':eval=frame",
             Filter::Rainbow => "hue=H=2*PI*t/3",
@@ -118,14 +166,14 @@ impl Filter {
             Filter::Gray => "hue=s=0",
             Filter::Sepia => "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131",
             Filter::Invert => "negate",
-            Filter::Bright => "eq=brightness=0.15",
-            Filter::Dark => "eq=brightness=-0.15",
-            Filter::Contrast => "eq=contrast=1.4",
+            Filter::Bright => "eq=brightness=0.21",
+            Filter::Dark => "eq=brightness=-0.21",
+            Filter::Contrast => "eq=contrast=1.64",
             Filter::Blur => "boxblur=4:1",
-            Filter::Warm => "colorbalance=rs=.2:bs=-.2:rm=.1:bm=-.1",
-            Filter::Cool => "colorbalance=rs=-.2:bs=.2:rm=-.1:bm=.1",
-            Filter::Vintage => "curves=preset=vintage",
-            Filter::Vivid => "eq=saturation=1.6:contrast=1.1",
+            Filter::Warm => "colorbalance=rs=0.36:bs=-0.36:rm=0.18:bm=-0.18",
+            Filter::Cool => "colorbalance=rs=-0.36:bs=0.36:rm=-0.18:bm=0.18",
+            Filter::Vintage => "curves=preset=vintage,eq=contrast=1.15:saturation=1.25",
+            Filter::Vivid => "eq=saturation=1.96:contrast=1.16",
             Filter::Vignette => "vignette",
             Filter::Sharpen => "unsharp=5:5:1.2",
             Filter::Grain => "noise=alls=18:allf=t",
@@ -134,16 +182,16 @@ impl Filter {
             Filter::Negative => "curves=preset=color_negative",
             Filter::Cross => "curves=preset=cross_process",
             Filter::Cinema => "drawbox=y=0:h=ih*0.12:t=fill:c=black,drawbox=y=ih*0.88:h=ih*0.12:t=fill:c=black",
-            Filter::Sunset => "colorbalance=rs=.3:gs=.05:bs=-.3:rh=.15",
-            Filter::Mint => "colorbalance=gs=.2:gm=.1:bs=.05",
-            Filter::Pink => "colorbalance=rs=.2:bs=.1:rm=.2:gm=-.1:bm=.1",
-            Filter::TealOrange => "colorbalance=rs=-.2:bs=.25:rh=.2:bh=-.2",
+            Filter::Sunset => "colorbalance=rs=0.54:gs=0.09:bs=-0.54:rh=0.27",
+            Filter::Mint => "colorbalance=gs=0.36:gm=0.18:bs=0.09",
+            Filter::Pink => "colorbalance=rs=0.36:bs=0.18:rm=0.36:gm=-0.18:bm=0.18",
+            Filter::TealOrange => "colorbalance=rs=-0.36:bs=0.45:rh=0.36:bh=-0.36",
             Filter::Faded => "curves=all='0/0.12 1/0.88'",
-            Filter::Night => "eq=brightness=-0.1:saturation=0.7,colorbalance=bs=.3:bm=.2",
-            Filter::Noir => "hue=s=0,eq=contrast=1.6",
-            Filter::Vhs => "rgbashift=rh=3:bh=-3,noise=alls=10:allf=t",
-            Filter::Dream => "gblur=sigma=1.2,eq=brightness=0.06:saturation=1.2",
-            Filter::Golden => "colorbalance=rm=.2:gm=.1:bm=-.25",
+            Filter::Night => "eq=brightness=-0.14:saturation=0.52,colorbalance=bs=0.54:bm=0.36",
+            Filter::Noir => "hue=s=0,eq=contrast=1.96",
+            Filter::Vhs => "rgbashift=rh=0.70:bh=-0.70,noise=alls=10:allf=t",
+            Filter::Dream => "gblur=sigma=1.2,eq=brightness=0.08:saturation=1.32",
+            Filter::Golden => "colorbalance=rm=0.36:gm=0.18:bm=-0.45",
             Filter::Poster => "lutrgb=r='trunc(val/64)*64+32':g='trunc(val/64)*64+32':b='trunc(val/64)*64+32'",
             Filter::Mirror => "format=rgb24,split[ml][mr];[mr]crop=trunc(iw/2):ih:0:0,hflip[mf];[ml][mf]overlay=x=W-w:y=0",
         })
@@ -173,7 +221,7 @@ pub enum Source { Video(PathBuf), Image(PathBuf), Color }
 pub enum Fade { None, Black, White }
 
 /// Transicion desde el clip anterior (nombre del filtro xfade de FFmpeg).
-pub const TRANSITIONS: [(&str, &str); 30] = [("", "Ninguna"), ("fade", "Disolver"),
+pub const TRANSITIONS: [(&str, &str); 45] = [("", "Ninguna"), ("fade", "Disolver"),
     ("fadeblack", "Por negro"), ("fadewhite", "Por blanco"), ("dissolve", "Granulado"),
     ("wipeleft", "Barrido izq."), ("wiperight", "Barrido der."), ("wipeup", "Barrido arriba"),
     ("wipedown", "Barrido abajo"), ("slideleft", "Deslizar izq."), ("slideright", "Deslizar der."),
@@ -183,7 +231,8 @@ pub const TRANSITIONS: [(&str, &str); 30] = [("", "Ninguna"), ("fade", "Disolver
     ("hblur", "Desenfoque"), ("fadegrays", "Por grises"), ("circlecrop", "Circulo negro"),
     ("rectcrop", "Rectangulo"), ("distance", "Distorsion"), ("diagtl", "Diagonal"),
     ("hlslice", "Persianas horiz."), ("vuslice", "Persianas vert."), ("squeezeh", "Aplastar horiz."),
-    ("squeezev", "Aplastar vert.")];
+    ("squeezev", "Aplastar vert."),
+    ("horzopen", "Abrir horizontal"), ("vertopen", "Abrir vertical"), ("horzclose", "Cerrar horizontal"), ("vertclose", "Cerrar vertical"), ("diagtr", "Diagonal arriba"), ("diagbr", "Diagonal abajo"), ("wipetl", "Barrido esquina"), ("hrslice", "Tiras horizontales"), ("vdslice", "Tiras verticales"), ("coverleft", "Cubrir izq."), ("coverright", "Cubrir der."), ("revealleft", "Revelar izq."), ("revealright", "Revelar der."), ("hlwind", "Viento"), ("vuwind", "Viento vertical")];
 pub type TransitionId = &'static str; // alias: asi serde no exige un prestamo eterno
 fn transition_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<&'static str, D::Error> {
     let id = <String as serde::Deserialize>::deserialize(d)?;
@@ -402,7 +451,6 @@ pub fn video_filter(c: &Clip, w: usize, h: usize, work: &Path) -> Result<String,
     if c.flip_v { f.push("vflip".into()); }
     if c.zoom > 100 { f.push(format!("crop=iw*100/{0}:ih*100/{0}", c.zoom)); }
     f.push(format!("scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2"));
-    f.push(format!("pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"));
     let x = c.filters.iter().filter_map(|f| f.chain()).collect::<Vec<_>>().join(",");
     if !x.is_empty() {
         if c.strength >= 100 {
@@ -428,6 +476,8 @@ pub fn video_filter(c: &Clip, w: usize, h: usize, work: &Path) -> Result<String,
     if c.sharpness > 0 { f.push(format!("unsharp=5:5:{:.2}", c.sharpness as f64 / 50.0)); }
     if c.vignette > 0 { f.push(format!("vignette=angle={:.3}", c.vignette as f64 / 100.0 * 1.2)); }
     if c.grain > 0 { f.push(format!("noise=alls={}:allf=t", (c.grain * 2 / 5).max(1))); }
+    // El marco negro se agrega al final, para que los filtros no lo tiñan
+    f.push(format!("pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"));
     if !c.text.trim().is_empty() {
         let font = system_font().ok_or("No encontre una fuente para el texto")?;
         fs::copy(font, work.join("font.ttf")).map_err(|e| e.to_string())?;
